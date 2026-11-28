@@ -102,10 +102,22 @@ public sealed class GameClient : IDisposable
             H700LazyLog("Arranque minimo: sem atlas, ceu, VFX, audio nem cena 3D");
             return;
         }
-        _uiAtlas = HudAtlas.LoadBootstrap(_graphicsDevice, _assetRoot, ConsoleClientLog.Instance);
-        _cursor = HudCursor.Load(_graphicsDevice, _assetRoot, ConsoleClientLog.Instance);
-        H700Mark("depois HUD e cursor");
-        MobileDiagnosticTrace.Mark("hud_cursor_loaded");
+        // Android prepares the HUD's CPU pixels on one worker while the game thread loads the sky.
+        // No graphics objects are created by that worker; the atlas is complete before any screen enters.
+        var overlapHud = OperatingSystem.IsAndroid();
+        if (overlapHud)
+        {
+            _uiAtlas = new HudAtlas(_graphicsDevice, _assetRoot, ConsoleClientLog.Instance);
+        }
+        else
+        {
+            _uiAtlas = HudAtlas.LoadBootstrap(_graphicsDevice, _assetRoot, ConsoleClientLog.Instance);
+            _cursor = HudCursor.Load(_graphicsDevice, _assetRoot, ConsoleClientLog.Instance);
+            H700Mark("depois HUD e cursor");
+            MobileDiagnosticTrace.Mark("hud_cursor_loaded");
+        }
+
+        MobileDiagnosticTrace.Mark("sky_bootstrap_begin");
         if (System.Environment.GetEnvironmentVariable("ETERVALE_H700_SKIP_SKY") == "1")
         {
             ConsoleClientLog.Instance.Warn("[H700] Sky bootstrap ignorado para poupar RAM.");
@@ -113,10 +125,30 @@ public sealed class GameClient : IDisposable
         }
         else
         {
-            _sky = PristonSkyLibrary.LoadBootstrap(_graphicsDevice, _assetRoot, ConsoleClientLog.Instance);
+            try
+            {
+                _sky = PristonSkyLibrary.LoadBootstrap(_graphicsDevice, _assetRoot, ConsoleClientLog.Instance);
+            }
+            catch
+            {
+                if (overlapHud)
+                {
+                    _uiAtlas.Dispose();
+                }
+
+                throw;
+            }
+        }
+        MobileDiagnosticTrace.Mark("sky_bootstrap_finished");
+        if (overlapHud)
+        {
+            _uiAtlas.CompleteBootstrap();
+            MobileDiagnosticTrace.Mark("hud_cursor_begin");
+            _cursor = HudCursor.Load(_graphicsDevice, _assetRoot, ConsoleClientLog.Instance);
+            H700Mark("depois HUD e cursor");
+            MobileDiagnosticTrace.Mark("hud_cursor_loaded");
         }
         H700Mark("antes de VFX");
-        MobileDiagnosticTrace.Mark("sky_bootstrap_finished");
         if (System.Environment.GetEnvironmentVariable("ETERVALE_H700_SKIP_VFX") == "1")
         {
             ConsoleClientLog.Instance.Warn("[H700] VFX bootstrap ignorado.");

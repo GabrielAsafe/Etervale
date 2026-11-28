@@ -65,10 +65,20 @@ unknown-field validation.
 3. `Game1.LoadContent` creates `PresentationController` and `GameClient(GraphicsDevice, Content, ResolveAssetRoot(),
    serverAddress, presentation)`. The address is the settings' `serverAddress` (default `localhost`, port 10009) through
    `Game1.ResolveServerAddress`; one that does not parse is logged and replaced by `tcp://localhost:10009`.
-4. `GameClient.LoadContent` loads, synchronously on the game thread: the UI font, `HudAtlas.LoadBootstrap`,
-   `PristonSkyLibrary.LoadBootstrap`, `EffectLibrary.LoadBootstrap`, `PristonAudioLibrary.LoadBootstrap`. It then
-   creates the single `GameServerConnection` (not connected yet), the `ScreenContext` and the first screen,
-   `OpeningScreen`.
+4. `GameClient.LoadContent` loads the UI font and the HUD, sky, effects and audio libraries before creating the
+   single `GameServerConnection` (not connected yet), the `ScreenContext` and `OpeningScreen`. Android overlaps
+   CPU-only HUD atlas preparation with the classic sky bootstrap; the game thread completes the atlas and cursor
+   before creating the first screen. The atlas transfers up to 512 rows at this Android loading boundary, while
+   the incremental uploader stays at 128 rows. The desktop loading order is unchanged. No sky profiles or texture
+   levels are omitted. The mip builder uses direct 2x2 indexing for even extents with the same arithmetic as the
+   clamped path for odd or single-pixel extents.
+
+On Android the character-select screen requests the roster immediately after authentication, before constructing
+its local scene. The update loop consumes the result only after the scene exists, retaining normal cancellation,
+actor preparation and validation. Startup markers distinguish the HUD CPU preparation, atlas transfers, sky load,
+character-select scene stages, observed roster response and actor preparation/build. Overlapping intervals must not
+be added together. The sky timing split includes model reads, group construction, material creation (including
+texture decoding and transfers) and mesh work; it is not a GPU timestamp or an exhaustive breakdown.
 
 On Android, the launcher installs a platform log sink before the engine starts. `ETERVALE_BOOT` records elapsed
 monotonic milliseconds from managed Activity entry to bootstrap stages, the first completed `EndDraw`, first login

@@ -57,6 +57,7 @@ public sealed class PristonSkyLibrary : IDisposable
 
     private void Load(GraphicsDevice device, string root)
     {
+        long modelTicks = 0, groupTicks = 0, materialTicks = 0, meshTicks = 0;
         var manifest = PristonSkyManifest.Read(AssetFiles.Combine(root, "Effect/Sky/test32.txt"));
         var reader = new PristonSmdReader();
         var builder = new PristonGpuMeshBuilder(device);
@@ -87,10 +88,14 @@ public sealed class PristonSkyLibrary : IDisposable
                 {
                     if (!models.TryGetValue(path, out var model))
                     {
+                        var modelStart = Stopwatch.GetTimestamp();
                         model = reader.ReadModel(path);
+                        modelTicks += Stopwatch.GetTimestamp() - modelStart;
                         models.Add(path, model);
                     }
+                    var groupsStart = Stopwatch.GetTimestamp();
                     var groups = PristonModelGeometry.BuildGroups(model, Matrix.Identity, layer.Color);
+                    groupTicks += Stopwatch.GetTimestamp() - groupsStart;
                     var modelBatches = new List<RenderBatch>();
                     var opaque = new List<(PristonMaterialRuntime Material, List<PristonCornerVertex> Vertices)>();
                     foreach (var (materialIndex, vertices) in groups)
@@ -109,8 +114,12 @@ public sealed class PristonSkyLibrary : IDisposable
                             authored = authored with { TextureName = "dayspace02.BMP" };
                         }
 
+                        var materialStart = Stopwatch.GetTimestamp();
                         var material = materials.Create(Path.GetDirectoryName(path), authored, softAlpha: true);
+                        materialTicks += Stopwatch.GetTimestamp() - materialStart;
+                        var meshStart = Stopwatch.GetTimestamp();
                         modelBatches.Add(new RenderBatch([], [], Upload(builder, vertices), material));
+                        meshTicks += Stopwatch.GetTimestamp() - meshStart;
                         if (PristonBlendType.Covers(material.BlendType))
                         {
                             opaque.Add((material, vertices));
@@ -146,7 +155,9 @@ public sealed class PristonSkyLibrary : IDisposable
             {
                 if (!caps.TryGetValue(outer, out var cap))
                 {
+                    var capStart = Stopwatch.GetTimestamp();
                     cap = outer.Opaque.Select(group => new RenderBatch([], [], Upload(builder, CapAbove(group.Vertices)), group.Material)).ToArray();
+                    meshTicks += Stopwatch.GetTimestamp() - capStart;
                     caps.Add(outer, cap);
                 }
 
@@ -160,6 +171,13 @@ public sealed class PristonSkyLibrary : IDisposable
         foreach (var texture in textures)
         {
             TextureBytes += PristonTextureLoader.EstimateBytes(texture);
+        }
+
+        if (OperatingSystem.IsAndroid())
+        {
+            var ms = 1000d / Stopwatch.Frequency;
+            MobileDiagnosticTrace.WritePerformance(FormattableString.Invariant(
+                $"Sky bootstrap split ms | models={modelTicks * ms:F1} groups={groupTicks * ms:F1} materials={materialTicks * ms:F1} meshes={meshTicks * ms:F1}"));
         }
     }
 

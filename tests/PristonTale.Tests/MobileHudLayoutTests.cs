@@ -7,6 +7,29 @@ namespace PristonTale.Tests;
 
 internal static class MobileHudLayoutTests
 {
+    private static Task BootstrapAtlasRowsAsync()
+    {
+        foreach (var height in new[] { 1, 127, 128, 129, 511, 512, 513, 1536, 2048 })
+        {
+            foreach (var bulk in new[] { false, true })
+            {
+                var count = 0;
+                var limit = bulk ? 512 : 128;
+                for (var row = 0; row < height;)
+                {
+                    var rows = PristonTale.Gameplay.UI.Rendering.HudAtlas.UploadRows(height, row, bulk);
+                    Assert.True(rows > 0 && rows <= limit && row + rows <= height, "atlas row span is invalid");
+                    row += rows;
+                    count++;
+                }
+
+                Assert.True(count == (height + limit - 1) / limit, "atlas transfer count changed");
+            }
+        }
+
+        return Task.CompletedTask;
+    }
+
     private static Task GeneratedManifestAsync()
     {
         const string json = """
@@ -31,6 +54,7 @@ internal static class MobileHudLayoutTests
 
     public static IEnumerable<(string Name, Func<Task> Run)> Cases()
     {
+        yield return ("apk71: bootstrap atlas transfers cover every row with bounded chunks", BootstrapAtlasRowsAsync);
         yield return ("apk68: HUD atlas generated manifest keeps required and unknown field checks", GeneratedManifestAsync);
         yield return Case("apk70: item target is a separate circular action", ItemTargetAction);
         yield return Case("apk70: touch drag and pinch never select a target", GestureSeparation);

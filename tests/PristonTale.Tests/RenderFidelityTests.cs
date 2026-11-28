@@ -7,6 +7,7 @@ internal static class RenderFidelityTests
 {
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("apk71: even mip footprints match the original clamped arithmetic", MipFootprintsAsync);
         yield return ("apk69: shipped XNB readers have explicit factories", XnbReadersAsync);
         yield return ("mip chains reach 1x1 for every texture and average colour in linear light", MipChainLinearAsync);
         yield return ("loading optimizations: opaque mip chain matches unweighted linear colour at every level", OpaqueMipAsync);
@@ -17,6 +18,38 @@ internal static class RenderFidelityTests
         yield return ("vertex animation clock wraps on a common period without a phase jump", VertexClockAsync);
         yield return ("frame profiler accumulates CPU sections without GPU timers", ProfilerAsync);
         yield return ("original light levels map to illuminance by the calibrated power curve", LightLevelsAsync);
+    }
+
+    private static Task MipFootprintsAsync()
+    {
+        var random = new Random(71);
+        foreach (var (width, height) in new[] { (2, 2), (4, 6), (64, 128), (3, 7), (1, 32), (32, 1), (17, 16), (16, 17) })
+        {
+            var source = new Vector4[width * height];
+            for (var index = 0; index < source.Length; index++)
+            {
+                source[index] = new Vector4(random.NextSingle(), random.NextSingle(), random.NextSingle(), random.NextSingle());
+            }
+
+            var nextWidth = Math.Max(1, width / 2);
+            var nextHeight = Math.Max(1, height / 2);
+            var actual = PristonMipChain.Downsample(source, width, height, nextWidth, nextHeight);
+            for (var y = 0; y < nextHeight; y++)
+            {
+                var y0 = Math.Min(y * 2, height - 1);
+                var y1 = Math.Min(y0 + 1, height - 1);
+                for (var x = 0; x < nextWidth; x++)
+                {
+                    var x0 = Math.Min(x * 2, width - 1);
+                    var x1 = Math.Min(x0 + 1, width - 1);
+                    var expected = (source[y0 * width + x0] + source[y0 * width + x1]
+                        + source[y1 * width + x0] + source[y1 * width + x1]) * 0.25f;
+                    Assert.True(actual[y * nextWidth + x] == expected, $"mip footprint differs at {width}x{height}: {x},{y}");
+                }
+            }
+        }
+
+        return Task.CompletedTask;
     }
 
     private static Task XnbReadersAsync()

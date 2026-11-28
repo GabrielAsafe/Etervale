@@ -52,19 +52,43 @@ public sealed class HudAtlas : IDisposable
         var atlas = new HudAtlas(device, log);
         atlas._prepared = Prepare(assetRoot);
         atlas._textures = new Texture2D[atlas._prepared.Images.Length];
-        while (!atlas.IsReady && !atlas.Failed)
-        {
-            atlas.Update();
-        }
-
-        if (atlas.Failed)
-        {
-            atlas.Dispose();
-            throw new InvalidOperationException("Interface resources could not be initialized.");
-        }
-
+        atlas.CompleteBootstrap();
         return atlas;
     }
+
+    // Wait for CPU-only preparation once; all GPU creation and uploads remain on the game thread.
+    internal void CompleteBootstrap()
+    {
+        try
+        {
+            if (_preparation is not null)
+            {
+                _prepared = _preparation.GetAwaiter().GetResult();
+                _preparation = null;
+                _textures = new Texture2D[_prepared.Images.Length];
+            }
+
+            MobileDiagnosticTrace.Mark("hud_atlas_upload_begin");
+            while (!IsReady && !Failed)
+            {
+                Update(OperatingSystem.IsAndroid());
+            }
+
+            if (Failed)
+            {
+                throw new InvalidOperationException("Interface resources could not be initialized.");
+            }
+
+            MobileDiagnosticTrace.Mark("hud_atlas_upload_finished");
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
+
+    internal static int UploadRows(int height, int row, bool bulkBootstrap) => Math.Min(bulkBootstrap ? 512 : 128, height - row);
 
     public bool IsReady { get; private set; }
     public bool Failed { get; private set; }
@@ -74,7 +98,9 @@ public sealed class HudAtlas : IDisposable
     public Texture2D Texture(int index) => _textures[index];
     public HudGauge Gauge(string name) => _prepared.Gauges[name];
 
-    public void Update()
+    public void Update() => Update(false);
+
+    private void Update(bool bulkBootstrap)
     {
         if (_disposed || IsReady || Failed)
         {
@@ -112,8 +138,9 @@ public sealed class HudAtlas : IDisposable
                 return;
             }
 
-            // At most 768 KiB per update for the shipped 1536-wide atlases; no file access here.
-            var rows = Math.Min(128, image.Height - _row);
+            // The live path stays at 128 rows. At the Android loading boundary, group up to 512 rows
+            // (at most 4 MiB for a 2048-wide atlas) to reduce synchronous transfer overhead.
+            var rows = UploadRows(image.Height, _row, bulkBootstrap);
             texture.SetData(0, new Rectangle(0, _row, image.Width, rows), image.Pixels, _row * image.Width, rows * image.Width);
             _row += rows;
             if (_row == image.Height)
@@ -136,6 +163,7 @@ public sealed class HudAtlas : IDisposable
 
     private static Prepared Prepare(string assetRoot)
     {
+        MobileDiagnosticTrace.Mark("hud_atlas_prepare_begin");
         var root = Path.Combine(assetRoot, "Hud");
         var manifest = ParseManifest(AssetFiles.ReadAllBytes(Path.Combine(root, "Manifests", "atlas.json")));
         if (manifest is null || manifest.Version != 1 || manifest.Textures is null
@@ -220,7 +248,9 @@ public sealed class HudAtlas : IDisposable
             }
         }
 
-        return new Prepared(manifest, preparedImages.ToArray(), gauges);
+        var prepared = new Prepared(manifest, preparedImages.ToArray(), gauges);
+        MobileDiagnosticTrace.Mark("hud_atlas_prepare_finished");
+        return prepared;
     }
 
     private void ReleaseTextures()
