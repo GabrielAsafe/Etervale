@@ -12,15 +12,15 @@ namespace PristonTale.Gameplay.UI;
 internal sealed class MobileControls
 {
     internal enum Role { None, World, Stick, Toggle, Attack, Skill, Inventory, Skills, Status, Quest, Potion1, Potion2, Potion3, Camera, Settings, ControlSettings, Chat, Size, Opacity, Hand, Reset, Done, Back, TargetNext, ContextCamera,
-        Menu, Loot, Map, Party, Run, System, Talk, Edit, EditSave, EditDefault, Vitals, Minimap, SkillF1, SkillF2, SkillF3, SkillF4, SkillF5, SkillF6, SkillF7, SkillF8, Diagnostics }
-    private readonly record struct Finger(Role Role, Vector2 Start, Vector2 Position);
+        Menu, Loot, Map, Party, Run, System, Talk, Edit, EditSave, EditDefault, Vitals, Minimap, SkillF1, SkillF2, SkillF3, SkillF4, SkillF5, SkillF6, SkillF7, SkillF8, Diagnostics, CameraStick, ItemNext }
+    private readonly record struct Finger(Role Role, Vector2 Start, Vector2 Position, bool Dragged = false);
     private readonly record struct Touch(int Type, long Device, long Id, float X, float Y);
     private readonly Dictionary<(long, long), Finger> _fingers = new();
     private readonly Queue<Touch> _events = new();
     private readonly HashSet<(long, long)> _pressedThisFrame = new();
     private readonly HashSet<Keys> _keys = new();
     private readonly Dictionary<int, Keys[]> _mergedKeyBuffers = new();
-    private Vector2 _cursor, _stick;
+    private Vector2 _cursor, _stick, _cameraStick;
     private bool _cursorReady, _expanded = true, _touchAvailable = true, _config, _connected, _wasActive, _waitPad = true;
     private bool _previousConnected, _oldStart, _oldBack, _oldR3, _cameraMode;
     private MouseState _lastRaw;
@@ -33,7 +33,6 @@ internal sealed class MobileControls
     private Vector2 _editingGrab;
     private readonly Dictionary<string,Vector2> _positions=new(StringComparer.Ordinal);
     private bool _moreOpen; // ETERVALE_MOBILE_UI_V32
-    private bool _touchCameraMode; // ETERVALE_MOBILE_CAMERA_CONTEXT_V31
     private (long, long)? _cameraDragFinger;
     private Vector2 _lastCameraDrag;
     private bool _multiWorldGesture; // ETERVALE_MOBILE_TARGET_LOOT_V28
@@ -82,6 +81,7 @@ internal sealed class MobileControls
     public bool TargetNextRequested { get; private set; } // botão ALVO
     public bool MapRequested { get; private set; } // ETERVALE_MOBILE_UI_V32
     public bool LootRequested { get; private set; }
+    public bool ItemNextRequested { get; private set; }
     public bool TalkRequested { get; private set; } // ETERVALE_MOBILE_HUD_EDITOR_V33
     public bool UiTouchOnly { get; private set; } // ETERVALE_MOBILE_TAP_UI_V27
     public bool MenuCaptures => _config || _configWasOpen || _moreOpen || _editing;
@@ -158,7 +158,7 @@ internal sealed class MobileControls
         if ((int)role >= (int)Role.SkillF1 && (int)role <= (int)Role.SkillF8)
         {
             int index=(int)role-(int)Role.SkillF1;
-            int sw=Math.Max(40,52*size/100), sh=Math.Max(36,44*size/100);
+            int sw=Math.Max(36,44*size/100), sh=sw;
             int gap=Math.Max(5,8*size/100);
             int total=4*sw+3*gap;
             return new Rectangle(w/2-total/2+(index%4)*(sw+gap),
@@ -168,7 +168,6 @@ internal sealed class MobileControls
         {
             Role.Toggle or Role.Back => new(w-82,12,68,44),
             Role.Menu => new(w-164,12,76,44),
-            Role.ContextCamera => new(100,12,112,44),
             Role.Settings => new(w-266,62,118,42),
             Role.ControlSettings => new(w-140,62,118,42),
             Role.Inventory => new(w-266,110,118,42),
@@ -183,15 +182,16 @@ internal sealed class MobileControls
             Role.Diagnostics => new(w-140,302,118,42),
             Role.Edit => new(w-266,350,244,42),
             Role.Stick => new(24,h-350,140,140),
-            Role.Attack => new(w-110,h-315,86,78),
-            Role.Skill => new(w-205,h-257,76,68),
-            Role.TargetNext => new(w-215,h-337,80,56),
-            Role.Loot => new(w-110,h-430,86,50),
-            Role.Talk => new(w-215,h-422,80,52),
-            Role.Camera => new(w-285,h-420,86,64),
-            Role.Potion1 => new(18,h-405,52,40),
-            Role.Potion2 => new(76,h-405,52,40),
-            Role.Potion3 => new(134,h-405,52,40),
+            Role.Attack => new(w-106,h-315,78,78),
+            Role.Skill => new(w-201,h-257,68,68),
+            Role.TargetNext => new(w-207,h-341,64,64),
+            Role.Loot => new(w-98,h-436,62,62),
+            Role.Talk => new(w-205,h-426,60,60),
+            Role.CameraStick => new(w-390,h-420,140,140),
+            Role.ItemNext => new(w-352,h-512,64,64),
+            Role.Potion1 => new(22,h-411,44,44),
+            Role.Potion2 => new(80,h-411,44,44),
+            Role.Potion3 => new(138,h-411,44,44),
             Role.Vitals => Widgets.HudBar.MobileCentralBounds(l),
             Role.Minimap => new(w-144,h-174,128,128),
             Role.EditSave => new(w/2+8,12,104,46),
@@ -203,7 +203,7 @@ internal sealed class MobileControls
             Role.Done => new(w/2+3,h/2+51,112,42),
             _ => Rectangle.Empty
         };
-        if (role is Role.Stick or Role.Attack or Role.Skill or Role.TargetNext or Role.Loot or Role.Talk or Role.Camera)
+        if (role is Role.Stick or Role.Attack or Role.Skill or Role.TargetNext or Role.Loot or Role.Talk or Role.CameraStick or Role.ItemNext)
         {
             int nw=r.Width*size/100, nh=r.Height*size/100;
             r=new Rectangle(r.Center.X-nw/2,r.Center.Y-nh/2,nw,nh);
@@ -299,18 +299,27 @@ internal sealed class MobileControls
     internal bool CentralHudVisible => Enabled && _touchAvailable && !_config && !_moreOpen;
     internal Rectangle CentralHudBounds(HudLayout layout) => Box(layout, Role.Vitals);
     internal Point CentralHudOrigin(HudLayout layout) => Widgets.HudBar.CentralOrigin(CentralHudBounds(layout));
-    private static bool Movable(Role role) => role is Role.Toggle or Role.Menu or Role.ContextCamera
-        or Role.Stick or Role.Attack or Role.Skill or Role.TargetNext or Role.Loot or Role.Talk or Role.Camera
+    private static bool Movable(Role role) => role is Role.Toggle or Role.Menu
+        or Role.Stick or Role.Attack or Role.Skill or Role.TargetNext or Role.Loot or Role.Talk or Role.CameraStick or Role.ItemNext
         or Role.Potion1 or Role.Potion2 or Role.Potion3 or Role.Vitals or Role.Minimap
         or Role.SkillF1 or Role.SkillF2 or Role.SkillF3 or Role.SkillF4
         or Role.SkillF5 or Role.SkillF6 or Role.SkillF7 or Role.SkillF8;
-    private bool VisibleQuick(Role role) => role != Role.Camera || _touchCameraMode;
-    private bool VisibleGameQuick(Role role) => role != Role.Talk || !_touchCameraMode;
-    // ETERVALE_MOBILE_HUD_EDITOR_V33: GIRO exclusivo da câmara; FALAR exclusivo do jogo.
-    private static readonly Role[] Quick = [Role.Stick,Role.Attack,Role.Skill,Role.TargetNext,
-        Role.Loot,Role.Talk,Role.Camera,Role.Potion1,Role.Potion2,Role.Potion3,
-        Role.SkillF1,Role.SkillF2,Role.SkillF3,Role.SkillF4,
-        Role.SkillF5,Role.SkillF6,Role.SkillF7,Role.SkillF8];
+    private static readonly Role[] Quick = [Role.Stick, Role.CameraStick, Role.Attack, Role.Skill, Role.TargetNext,
+        Role.Loot, Role.ItemNext, Role.Talk, Role.Potion1, Role.Potion2, Role.Potion3,
+        Role.SkillF1, Role.SkillF2, Role.SkillF3, Role.SkillF4,
+        Role.SkillF5, Role.SkillF6, Role.SkillF7, Role.SkillF8];
+
+    internal static bool RoundHit(Rectangle bounds, Point point)
+    {
+        var radius = bounds.Width * .5f;
+        var dx = point.X - bounds.Center.X;
+        var dy = point.Y - bounds.Center.Y;
+        return radius > 0f && dx * dx + dy * dy <= radius * radius;
+    }
+
+    internal static Vector2 StickAxis(Rectangle bounds, Vector2 point) => DeadZone(
+        new Vector2(point.X - bounds.Center.X, bounds.Center.Y - point.Y) / (bounds.Width * .42f));
+
     private static readonly Role[] Secondary = [Role.Settings,Role.ControlSettings,Role.Inventory,Role.Skills,
         Role.Status,Role.Quest,Role.Party,Role.Map,Role.Chat,Role.Run,Role.System,Role.Diagnostics,Role.Edit];
     private static readonly Role[] Config = [Role.Size,Role.Opacity,Role.Hand,Role.Reset,Role.Done];
@@ -340,17 +349,15 @@ internal sealed class MobileControls
             if(Box(l,Role.EditSave).Contains(p))return Role.EditSave;
             if(Box(l,Role.EditDefault).Contains(p))return Role.EditDefault;
             foreach(var role in Quick)
-                if(VisibleQuick(role)&&VisibleGameQuick(role)&&Box(l,role).Contains(p))return role;
+                if(RoundHit(Box(l,role),p))return role;
             if(Box(l,Role.Minimap).Contains(p))return Role.Minimap;
             if(Box(l,Role.Vitals).Contains(p))return Role.Vitals;
             if (Box(l, Role.Toggle).Contains(p)) return Role.Toggle;
             if (Box(l, Role.Menu).Contains(p)) return Role.Menu;
-            if (Box(l, Role.ContextCamera).Contains(p)) return Role.ContextCamera;
             return Role.None; // EDITAR nunca envia cliques ao cenário.
         }
         if(Box(l,Role.Toggle).Contains(p))return Role.Toggle;
         if(Box(l,Role.Menu).Contains(p))return Role.Menu;
-        if(Box(l,Role.ContextCamera).Contains(p))return Role.ContextCamera;
         if(_moreOpen)
         {
             foreach(var role in Secondary)if(Box(l,role).Contains(p))return role;
@@ -360,7 +367,7 @@ internal sealed class MobileControls
         {
             foreach (var role in Quick)
             {
-                if (VisibleQuick(role) && VisibleGameQuick(role) && Box(l, role).Contains(p))
+                if (RoundHit(Box(l, role), p))
                 {
                     return role;
                 }
@@ -397,7 +404,6 @@ internal sealed class MobileControls
         {
             case Role.Toggle: _expanded=!_expanded; _moreOpen=false; break;
             case Role.Menu: _moreOpen=!_moreOpen; break;
-            case Role.ContextCamera: _touchCameraMode=!_touchCameraMode; _cameraDragFinger=null; break;
             case Role.Back: PanelCloseRequested=true; break;
             case Role.Potion1:
             case Role.Potion2:
@@ -411,6 +417,7 @@ internal sealed class MobileControls
             case Role.ControlSettings: _config=true; break;
             case Role.Map: MapRequested=true; break;
             case Role.Loot: LootRequested=true; break;
+            case Role.ItemNext: ItemNextRequested=true; break;
             case Role.Talk: TalkRequested=true; break;
             // V32 omitia este caso e ALVO deixou de mudar de alvo.
             case Role.TargetNext: TargetNextRequested=true; break;
@@ -431,8 +438,8 @@ internal sealed class MobileControls
         {
             while (PopTouch(out var type, out var device, out var id, out var x, out var y) != 0)
             {
-                if (type == 4 || _events.Count >= 512) { _multiWorldGesture=false; _events.Clear(); _fingers.Clear(); if (type == 4) continue; }
-                if (active && float.IsFinite(x) && float.IsFinite(y)) _events.Enqueue(new(type,device,id,x,y));
+                if (type == 4 || _events.Count >= 512) { _multiWorldGesture=false; _cameraDragFinger=null; _previousPinchSeparation=null; _events.Clear(); _fingers.Clear(); if (type == 4) continue; }
+                if (active) EnqueueTouch(type, device, id, x, y);
             }
         }
         catch (Exception e) when (e is EntryPointNotFoundException or DllNotFoundException) { _touchAvailable = false; _events.Clear(); _fingers.Clear(); }
@@ -441,12 +448,11 @@ internal sealed class MobileControls
     internal static bool ShortWorldTap(Vector2 start, Vector2 end, bool multitouch, bool available)
         => available && !multitouch && Vector2.DistanceSquared(start,end) <= 18f*18f;
 
-    // ETERVALE_MOBILE_CAMERA_CONTEXT_V31: delta incremental, não a distância desde
-    // o início do toque; o eixo regressa a zero ao parar de arrastar.
-    private bool TryWorldCameraOrbit(out Vector2 orbit)
+    // An established one-finger drag orbits independently of the camera stick. A tap never orbits.
+    internal bool TryWorldCameraOrbit(out Vector2 orbit)
     {
         orbit=Vector2.Zero;
-        if (!_touchCameraMode || _multiWorldGesture || WorldFingerCount()!=1)
+        if (_multiWorldGesture || WorldFingerCount()!=1)
         {
             _cameraDragFinger=null;
             return false;
@@ -454,17 +460,20 @@ internal sealed class MobileControls
         foreach (var (id,finger) in _fingers)
         {
             if (finger.Role!=Role.World) continue;
-            if (_cameraDragFinger==id)
-                orbit=CameraDragAxis(finger.Position-_lastCameraDrag);
+            if (finger.Dragged)
+                orbit=CameraDragAxis(finger.Position - (_cameraDragFinger==id ? _lastCameraDrag : finger.Start));
             _lastCameraDrag=finger.Position;
             _cameraDragFinger=id;
-            return true;
+            return finger.Dragged;
         }
         return false;
     }
 
     internal static Vector2 CameraDragAxis(Vector2 drag)
-        => DeadZone(new Vector2(drag.X,-drag.Y)/12f);
+    {
+        var axis = new Vector2(drag.X, -drag.Y) / 12f;
+        return axis.LengthSquared() > 1f ? Vector2.Normalize(axis) : axis;
+    }
 
     private int WorldFingerCount()
     {
@@ -473,7 +482,12 @@ internal sealed class MobileControls
         return count;
     }
 
-    private void ProcessEvents(HudLayout l, bool available, bool backAvailable)
+    internal void EnqueueTouch(int type, long device, long id, float x, float y)
+    {
+        if (float.IsFinite(x) && float.IsFinite(y)) _events.Enqueue(new(type, device, id, x, y));
+    }
+
+    internal void ProcessEvents(HudLayout l, bool available, bool backAvailable)
     {
         _pressedThisFrame.Clear();
         while (_events.TryPeek(out var t))
@@ -482,23 +496,24 @@ internal sealed class MobileControls
             // Preserve a DOWN/UP between two updates as one frame of held input.
             if (_pressedThisFrame.Contains(id) && t.Type != 2) break;
             _events.Dequeue();
+            var p = new Vector2(Math.Clamp(t.X,0,1)*(l.ViewportWidth-1)/l.PixelScale, Math.Clamp(t.Y,0,1)*(l.ViewportHeight-1)/l.PixelScale);
             if (t.Type == 3)
             {
                 if (_editing && _editingFinger==id) { _editingFinger=null; Save(); } // ETERVALE_MOBILE_HUD_EDITOR_V33
                 if (_fingers.TryGetValue(id,out var finished) && finished.Role==Role.World
-                    && !_touchCameraMode // ETERVALE_MOBILE_CAMERA_CONTEXT_V31: no modo câmara, arrastar/tocar não seleciona monstros
-                    && WorldFingerCount()==1 && ShortWorldTap(finished.Start,finished.Position,_multiWorldGesture,available)
-                    && finished.Position.Y < l.Height-128)
+                    && !finished.Dragged && !_editing && !_config && !_moreOpen && !_configWasOpen
+                    && WorldFingerCount()==1 && ShortWorldTap(finished.Start,p,_multiWorldGesture,available)
+                    && p.Y < l.Height-128)
                 {
-                    var pixel=finished.Position*l.PixelScale;
+                    var pixel=p*l.PixelScale;
                     WorldTap=new Point((int)pixel.X,(int)pixel.Y);
                 }
                 _fingers.Remove(id);
+                if (_cameraDragFinger == id) _cameraDragFinger = null;
                 _pressedThisFrame.Add(id);
                 if (WorldFingerCount()==0) _multiWorldGesture=false;
                 continue;
             }
-            var p = new Vector2(Math.Clamp(t.X,0,1)*(l.ViewportWidth-1)/l.PixelScale, Math.Clamp(t.Y,0,1)*(l.ViewportHeight-1)/l.PixelScale);
             if (t.Type == 1)
             {
                 var wasPad = _preferPad;
@@ -516,7 +531,7 @@ internal sealed class MobileControls
             }
             else if (t.Type == 2 && _fingers.TryGetValue(id,out var f))
             {
-                _fingers[id]=f with { Position=p };
+                _fingers[id]=f with { Position=p, Dragged=f.Dragged || !ShortWorldTap(f.Start,p,false,true) };
                 if (_editing && _editingFinger==id && Movable(_editingRole))
                 {
                     MoveHudControl(l, _editingRole, p + _editingGrab);
@@ -589,14 +604,14 @@ internal sealed class MobileControls
         SkillShortcutRequested = -1;
         _skillPanel = gameplay && skillPanel && !typing;
         if (!Enabled) return;
-        _keys.Clear(); TalkRequested=false; MapRequested=LootRequested=false; Movement=Orbit=_stick=Vector2.Zero; PinchZoomDelta=0f; SettingsRequested=false; CloseRequested=PanelCloseRequested=WorldActionOnly=UiTouchOnly=false; WorldTap=null; TargetNextRequested=false; _configWasOpen=_config;
+        _keys.Clear(); TalkRequested=false; MapRequested=LootRequested=ItemNextRequested=false; Movement=Orbit=_stick=_cameraStick=Vector2.Zero; PinchZoomDelta=0f; SettingsRequested=false; CloseRequested=PanelCloseRequested=WorldActionOnly=UiTouchOnly=false; WorldTap=null; TargetNextRequested=false; _configWasOpen=_config;
         Mouse.EtervaleOverride=null; var raw=Mouse.GetState(); var l=HudLayout.Of(viewport);
         if (!_cursorReady || _width!=viewport.Width || _height!=viewport.Height)
-        { _cursor=new Vector2(viewport.Width/2f,viewport.Height/2f); _cursorReady=true; _width=viewport.Width; _height=viewport.Height; _fingers.Clear(); }
+        { _cursor=new Vector2(viewport.Width/2f,viewport.Height/2f); _cursorReady=true; _width=viewport.Width; _height=viewport.Height; _fingers.Clear(); _multiWorldGesture=false; _cameraDragFinger=null; _previousPinchSeparation=null; }
         var pad=GamePad.GetState(PlayerIndex.One,GamePadDeadZone.None); _connected=pad.IsConnected;
         ReadEvents(active);
         if (!active)
-        { _config=false; _fingers.Clear(); _events.Clear(); _wasActive=false; _waitPad=true; Mouse.EtervaleOverride=new MouseState((int)_cursor.X,(int)_cursor.Y,raw.ScrollWheelValue,ButtonState.Released,ButtonState.Released,ButtonState.Released,ButtonState.Released,ButtonState.Released); return; }
+        { _config=false; _fingers.Clear(); _events.Clear(); _multiWorldGesture=false; _cameraDragFinger=null; _previousPinchSeparation=null; _wasActive=false; _waitPad=true; Mouse.EtervaleOverride=new MouseState((int)_cursor.X,(int)_cursor.Y,raw.ScrollWheelValue,ButtonState.Released,ButtonState.Released,ButtonState.Released,ButtonState.Released,ButtonState.Released); return; }
         if (!_wasActive || _connected!=_previousConnected) { _waitPad=true; _preferPad=_connected; }
         _wasActive=true; _previousConnected=_connected;
         bool a=pad.IsButtonDown(Buttons.A), b=pad.IsButtonDown(Buttons.B), start=pad.IsButtonDown(Buttons.Start), back=pad.IsButtonDown(Buttons.Back), r3=pad.IsButtonDown(Buttons.RightStick);
@@ -607,7 +622,7 @@ internal sealed class MobileControls
         if (_waitPad && neutral) _waitPad=false;
         if (_connected&&!_waitPad&&!neutral&&_fingers.Count==0) _preferPad=true;
         if (!gameplay || !available || typing) { _config=false; _moreOpen=false; _editing=false; _editingFinger=null; }
-        if (_lastAvailable && !available) _fingers.Clear();
+        if (_lastAvailable && !available) { _fingers.Clear(); _multiWorldGesture=false; _cameraDragFinger=null; _previousPinchSeparation=null; }
         _lastAvailable=available;
         ProcessEvents(l,gameplay&&available&&!typing,gameplay&&backAvailable);
         UpdatePinch(gameplay&&available&&!typing&&!_config&&!_moreOpen);
@@ -652,8 +667,8 @@ internal sealed class MobileControls
             if(!gameplay||!available||typing||_config||!_expanded) continue;
             switch(f.Role)
             {
-                case Role.Stick when !stick: _stick=DeadZone(new Vector2(f.Position.X-Box(l,Role.Stick).Center.X,Box(l,Role.Stick).Center.Y-f.Position.Y)/(Box(l,Role.Stick).Width*.42f)); Movement=_stick; stick=true; break;
-                case Role.Camera when !camera: Orbit=DeadZone(new Vector2(f.Position.X-f.Start.X,f.Start.Y-f.Position.Y)/32f); camera=true; break;
+                case Role.Stick when !stick: _stick=StickAxis(Box(l,Role.Stick), f.Position); Movement=_stick; stick=true; break;
+                case Role.CameraStick when !camera: _cameraStick=StickAxis(Box(l,Role.CameraStick), f.Position); Orbit=_cameraStick; camera=true; break;
                 case Role.Attack: left=true; WorldActionOnly=true; break;
                 case Role.Skill: right=true; WorldActionOnly=true; break;
                 case Role.Inventory: _keys.Add(Keys.I); break; case Role.Skills: _keys.Add(Keys.S); break;
@@ -672,12 +687,14 @@ internal sealed class MobileControls
                 case Role.Chat: _keys.Add(Keys.Enter); break;
             }
         }
-        // ETERVALE_MOBILE_CAMERA_CONTEXT_V31: em CAMARA, o gesto no mundo substitui a seleção por toque.
-        // O controlo de câmara dedicado mantém o seu comportamento original.
-        if (gameplay && available && !typing && !_config && !_moreOpen && TryWorldCameraOrbit(out var worldOrbit))
-            Orbit=worldOrbit;
-        else _cameraDragFinger=null;
-        if(world) WorldActionOnly=false;
+        // Both sticks may be held while a world gesture or a quick action is processed.
+        if (gameplay && available && !typing && !_config && !_moreOpen && !_editing && TryWorldCameraOrbit(out var worldOrbit))
+        {
+            Orbit += worldOrbit;
+            if (Orbit.LengthSquared() > 1f) Orbit = Vector2.Normalize(Orbit);
+        }
+        else if (!gameplay || !available || typing || _config || _moreOpen || _editing) _cameraDragFinger=null;
+        if(world && ForwardWorldTouchToHud(gameplay, available)) WorldActionOnly=false;
         if(_config || _configWasOpen || _editing) { left=right=false; Movement=Orbit=Vector2.Zero; _keys.Clear(); }
         else if(_moreOpen) { left=right=false; Movement=Orbit=Vector2.Zero; }
         // Native SDL filters touch-generated mouse events. Physical mouse still works.
@@ -709,8 +726,8 @@ internal sealed class MobileControls
         if(r.Width<=0||r.Height<=0)return;
         int alpha=255*_options.Opacity/100;
         // Moldura âmbar e interior escuro; estado ativo destacado.
-        painter.ColorBox(r,selected?230:152,selected?178:127,selected?82:70,alpha);
-        painter.ColorBox(new Rectangle(r.X+2,r.Y+2,Math.Max(1,r.Width-4),Math.Max(1,r.Height-4)),
+        painter.RoundBox(r,selected?230:152,selected?178:127,selected?82:70,alpha);
+        painter.RoundBox(new Rectangle(r.X+2,r.Y+2,Math.Max(1,r.Width-4),Math.Max(1,r.Height-4)),
             selected?58:17,selected?46:21,selected?28:25,alpha);
         painter.TextCentered(title,r.Left,r.Right,r.Center.Y-painter.TextHeight/2,
             selected?new Color(255,230,159):new Color(235,218,181));
@@ -752,7 +769,6 @@ internal sealed class MobileControls
         }
         Button(painter,Box(l,Role.Toggle),_expanded?"HUD -":"HUD +",_expanded);
         Button(painter,Box(l,Role.Menu),_moreOpen?"FECHAR":"MENU",_moreOpen);
-        Button(painter,Box(l,Role.ContextCamera),_touchCameraMode?"JOGO":"CAMARA",_touchCameraMode);
         if(_moreOpen && !_editing)
         {
             painter.ColorBox(new Rectangle(l.Width-274,58,256,342),17,18,19,220*_options.Opacity/100);
@@ -770,18 +786,15 @@ internal sealed class MobileControls
             return;
         }
         if((!_expanded||_preferPad)&&!_editing)return;
-        var stick=Box(l,Role.Stick);
-        painter.ColorBox(stick,19,23,26,124*_options.Opacity/100);
-        int sx=stick.Center.X+(int)(_stick.X*stick.Width*.3f);
-        int sy=stick.Center.Y-(int)(_stick.Y*stick.Height*.3f);
-        painter.ColorBox(new Rectangle(sx-18,sy-18,36,36),185,149,88,222*_options.Opacity/100);
+        DrawStick(painter, Box(l, Role.Stick), _stick, "");
+        DrawStick(painter, Box(l, Role.CameraStick), _cameraStick, "GIRO");
         foreach(var role in Quick)
         {
-            if(role==Role.Stick||!VisibleQuick(role)||!VisibleGameQuick(role))continue;
+            if(role is Role.Stick or Role.CameraStick)continue;
             string title=role switch
             {
                 Role.Attack=>"ATACAR",Role.Skill=>"SKILL",Role.TargetNext=>"ALVO",
-                Role.Loot=>"LOOT",Role.Talk=>"FALAR",Role.Camera=>"GIRO",
+                Role.Loot=>"LOOT",Role.ItemNext=>"ITENS",Role.Talk=>"FALAR",
                 Role.Potion1=>"P1",Role.Potion2=>"P2",Role.Potion3=>"P3",
                 Role.SkillF1 or Role.SkillF2 or Role.SkillF3 or Role.SkillF4
                     or Role.SkillF5 or Role.SkillF6 or Role.SkillF7 or Role.SkillF8
@@ -792,12 +805,27 @@ internal sealed class MobileControls
                 _editing||IsRolePressed(role));
         }
     }
+    private void DrawStick(HudPainter painter, Rectangle bounds, Vector2 axis, string label)
+    {
+        painter.RoundBox(bounds, 152, 127, 70, 160 * _options.Opacity / 100);
+        var inner = bounds;
+        inner.Inflate(-3, -3);
+        painter.RoundBox(inner, 19, 23, 26, 150 * _options.Opacity / 100);
+        int x = bounds.Center.X + (int)(axis.X * bounds.Width * .3f);
+        int y = bounds.Center.Y - (int)(axis.Y * bounds.Height * .3f);
+        int diameter = Math.Max(24, bounds.Width / 3);
+        painter.RoundBox(new Rectangle(x - diameter / 2, y - diameter / 2, diameter, diameter), 185, 149, 88, 222 * _options.Opacity / 100);
+        if (label.Length > 0)
+            painter.TextCentered(label, bounds.Left, bounds.Right, bounds.Center.Y - painter.TextHeight / 2, new Color(255, 230, 159));
+    }
+
     public void Reset(bool preservePointer = false)
     {
         _diagnosticsRequested = false;
         SkillShortcutRequested = -1;
         _skillPanel = false;
+        ItemNextRequested = LootRequested = TargetNextRequested = false;
         if(!Enabled)return;
-        if(!preservePointer) Mouse.EtervaleOverride=null; _events.Clear(); _fingers.Clear(); _keys.Clear(); _waitPad=true; _wasActive=false; _config=false; _configWasOpen=false; _moreOpen=false; _editing=false; _editingFinger=null; TalkRequested=false; MapRequested=LootRequested=false; _cursorReady=false; _touchCameraMode=false; _cameraDragFinger=null; _multiWorldGesture=false; WorldTap=null; TargetNextRequested=false; _previousPinchSeparation=null; Movement=Orbit=Vector2.Zero; PinchZoomDelta=0f; SettingsRequested=false; WorldActionOnly=UiTouchOnly=CloseRequested=PanelCloseRequested=false; _lastAvailable=false; _rawReady=false;
+        if(!preservePointer) Mouse.EtervaleOverride=null; _events.Clear(); _fingers.Clear(); _keys.Clear(); _waitPad=true; _wasActive=false; _config=false; _configWasOpen=false; _moreOpen=false; _editing=false; _editingFinger=null; TalkRequested=false; MapRequested=LootRequested=ItemNextRequested=false; _cursorReady=false; _cameraDragFinger=null; _multiWorldGesture=false; WorldTap=null; TargetNextRequested=false; _previousPinchSeparation=null; Movement=Orbit=Vector2.Zero; PinchZoomDelta=0f; SettingsRequested=false; WorldActionOnly=UiTouchOnly=CloseRequested=PanelCloseRequested=false; _lastAvailable=false; _rawReady=false;
     }
 }

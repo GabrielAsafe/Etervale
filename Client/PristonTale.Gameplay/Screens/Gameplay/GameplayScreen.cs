@@ -246,6 +246,7 @@ public sealed class GameplayScreen : GameScreen
         _scene.MobileTap = _hud.MobileOverlayAllowed && !_hud.Mobile.MenuCaptures ? _hud.Mobile.WorldTap : null;
         _scene.MobileSelectNext = _hud.MobileOverlayAllowed && !_hud.Mobile.MenuCaptures && _hud.Mobile.TargetNextRequested;
         _scene.MobileTalkNearest = _hud.MobileOverlayAllowed && !_hud.Mobile.MenuCaptures && _hud.Mobile.TalkRequested; // ETERVALE_MOBILE_HUD_EDITOR_V33
+        _scene.MobileItemNext = _hud.MobileOverlayAllowed && !_hud.Mobile.MenuCaptures && _hud.Mobile.ItemNextRequested;
         _scene.MobileLootNearest = _hud.MobileOverlayAllowed && !_hud.Mobile.MenuCaptures && _hud.Mobile.LootRequested; // ETERVALE_MOBILE_UI_V32
         _scene.MobileMove = _hud.MobileOverlayAllowed && !_hud.Mobile.MenuCaptures ? _hud.Mobile.Movement : Vector2.Zero;
         _scene.MobileOrbit = _hud.MobileOverlayAllowed && !_hud.Mobile.MenuCaptures ? _hud.Mobile.Orbit : Vector2.Zero;

@@ -469,9 +469,13 @@ dragged controls snap their centers to the nearest available grid intersection i
 Saved normalized centers remain unchanged until a control is moved; loading or rotating does not resnap them.
 Mobile control lookups reuse cached role names and shortcut labels; pressed-state checks iterate the existing finger
 collection without allocating predicates. The saved position keys and the drawing and hit-test order are unchanged.
-Visible quick controls take input before the minimap and central block, including while editing. The explicit mobile
-loot command does not depend on the virtual mouse position; modal and movement locks, keyboard capture, and existing
-loot reachability and interaction checks still apply. Its potion slots and the separate editable P1–P3
+Visible quick controls take input before the minimap and central block, including while editing. The two round sticks
+control movement and camera orbit independently; the former camera-mode switch is no longer shown. Dragging the world
+orbits the camera, a two-world-finger gesture zooms, and a short tap selects an entity or drop without initiating pickup.
+ALVO cycles enemies; ITENS cycles nearby grounded drops by distance and ID, and LOOT confirms the highlighted drop.
+If no drop is selected, LOOT selects the nearest candidate first. A missing drop clears selection without picking a
+replacement. Pickup keeps existing reachability checks, modal locks and server validation. Quick controls have circular
+hit areas. Old camera-mode and drag-button positions are ignored; other saved positions remain. Its potion slots and the separate editable P1–P3
 buttons send the existing 1–3 belt commands when tapped in the world. In the normal skill window, tapping a learned
 active skill selects a compatible socket (right preferred); tapping F1–F8 above the window assigns the selected skill.
 Closing the window returns the normal function-key controls, which select their assigned skill. The existing attack and

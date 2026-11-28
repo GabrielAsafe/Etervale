@@ -32,6 +32,8 @@ internal static class MobileHudLayoutTests
     public static IEnumerable<(string Name, Func<Task> Run)> Cases()
     {
         yield return ("apk68: HUD atlas generated manifest keeps required and unknown field checks", GeneratedManifestAsync);
+        yield return Case("apk70: item target is a separate circular action", ItemTargetAction);
+        yield return Case("apk70: touch drag and pinch never select a target", GestureSeparation);
         yield return Case("mobile HUD: MobileLayoutFitsAndPointerUsesSameScale (1280, 720)", static () => MobileLayoutFitsAndPointerUsesSameScale(1280, 720));
         yield return Case("mobile HUD: MobileLayoutFitsAndPointerUsesSameScale (1920, 1080)", static () => MobileLayoutFitsAndPointerUsesSameScale(1920, 1080));
         yield return Case("mobile HUD: MobileLayoutFitsAndPointerUsesSameScale (2400, 1080)", static () => MobileLayoutFitsAndPointerUsesSameScale(2400, 1080));
@@ -59,9 +61,9 @@ internal static class MobileHudLayoutTests
         yield return Case("mobile HUD: MobileTargetNextButtonFits (1280,720,120,false)", static () => MobileTargetNextButtonFits(1280,720,120,false));
         yield return Case("mobile HUD: MobileTargetNextButtonFits (2400,1080,120,true)", static () => MobileTargetNextButtonFits(2400,1080,120,true));
         yield return Case("mobile HUD: MobileTargetNextButtonFits (854,480,80,true)", static () => MobileTargetNextButtonFits(854,480,80,true));
-        yield return Case("mobile HUD: CameraContextButtonDoesNotOverlapMenus (800,600)", static () => CameraContextButtonDoesNotOverlapMenus(800,600));
-        yield return Case("mobile HUD: CameraContextButtonDoesNotOverlapMenus (1280,720)", static () => CameraContextButtonDoesNotOverlapMenus(1280,720));
-        yield return Case("mobile HUD: CameraContextButtonDoesNotOverlapMenus (2400,1080)", static () => CameraContextButtonDoesNotOverlapMenus(2400,1080));
+        yield return Case("mobile HUD: CameraStickAlwaysAvailable (800,600)", static () => CameraStickAlwaysAvailable(800,600));
+        yield return Case("mobile HUD: CameraStickAlwaysAvailable (1280,720)", static () => CameraStickAlwaysAvailable(1280,720));
+        yield return Case("mobile HUD: CameraStickAlwaysAvailable (2400,1080)", static () => CameraStickAlwaysAvailable(2400,1080));
         yield return Case("mobile HUD: CameraDragAxisIsBoundedAndStopsWhenStationary", static () => CameraDragAxisIsBoundedAndStopsWhenStationary());
     }
 
@@ -184,20 +186,19 @@ internal static class MobileHudLayoutTests
     private static void MobileButtonsFit(int width,int height,int size,bool leftHanded)
     {
         var l=HudLayout.Create(width,height,mobile:true);
-        var general=new[]{MobileControls.Role.Toggle,MobileControls.Role.Menu,MobileControls.Role.ContextCamera,
-            MobileControls.Role.Stick,MobileControls.Role.Attack,MobileControls.Role.Skill,
+        var general=new[]{MobileControls.Role.Toggle,MobileControls.Role.Menu,
+            MobileControls.Role.Stick,MobileControls.Role.CameraStick,MobileControls.Role.ItemNext,MobileControls.Role.Attack,MobileControls.Role.Skill,
             MobileControls.Role.TargetNext,MobileControls.Role.Loot,MobileControls.Role.Talk,
             MobileControls.Role.Potion1,MobileControls.Role.Potion2,MobileControls.Role.Potion3,
             MobileControls.Role.SkillF1,MobileControls.Role.SkillF2,MobileControls.Role.SkillF3,MobileControls.Role.SkillF4,
             MobileControls.Role.SkillF5,MobileControls.Role.SkillF6,MobileControls.Role.SkillF7,MobileControls.Role.SkillF8,
             MobileControls.Role.Vitals,MobileControls.Role.Minimap};
-        var camera=general.Where(x=>x!=MobileControls.Role.Talk).Concat(new[]{MobileControls.Role.Camera}).ToArray();
-        var menu=new[]{MobileControls.Role.Toggle,MobileControls.Role.Menu,MobileControls.Role.ContextCamera,
+        var menu=new[]{MobileControls.Role.Toggle,MobileControls.Role.Menu,
             MobileControls.Role.Settings,MobileControls.Role.ControlSettings,MobileControls.Role.Inventory,
             MobileControls.Role.Skills,MobileControls.Role.Status,MobileControls.Role.Quest,
             MobileControls.Role.Party,MobileControls.Role.Map,MobileControls.Role.Chat,
             MobileControls.Role.Run,MobileControls.Role.System,MobileControls.Role.Edit};
-        foreach(var group in new[]{general,camera,menu})
+        foreach(var group in new[]{general,menu})
         {
             foreach(var role in group)
             {
@@ -250,7 +251,7 @@ internal static class MobileHudLayoutTests
         var l=HudLayout.Create(width,height,mobile:true);
         var target=MobileControls.Bounds(l,MobileControls.Role.TargetNext,size,leftHanded);
         Check.True(target.Left>=0 && target.Top>=0 && target.Right<=l.Width && target.Bottom<=l.Height);
-        foreach(var role in new[] { MobileControls.Role.Stick,MobileControls.Role.Camera,
+        foreach(var role in new[] { MobileControls.Role.Stick,MobileControls.Role.CameraStick,
                      MobileControls.Role.Attack,MobileControls.Role.Skill,MobileControls.Role.Toggle,
                      MobileControls.Role.Settings,MobileControls.Role.ControlSettings })
             Check.False(target.Intersects(MobileControls.Bounds(l,role,size,leftHanded)),role.ToString());
@@ -258,14 +259,63 @@ internal static class MobileHudLayoutTests
 
 
     // ETERVALE_MOBILE_CAMERA_CONTEXT_V31: novo botão e gesto não interferem no HUD.
-    private static void CameraContextButtonDoesNotOverlapMenus(int width,int height)
+    private static void CameraStickAlwaysAvailable(int width,int height)
     {
         var l=HudLayout.Create(width,height,mobile:true);
-        var cam=MobileControls.Bounds(l,MobileControls.Role.ContextCamera);
-        Check.True(cam.Left>=0 && cam.Top>=0 && cam.Right<=l.Width && cam.Bottom<=l.Height);
-        Check.False(cam.Intersects(MobileControls.Bounds(l,MobileControls.Role.Toggle)));
-        Check.False(cam.Intersects(MobileControls.Bounds(l,MobileControls.Role.ControlSettings)));
-        Check.False(cam.Intersects(MobileControls.Bounds(l,MobileControls.Role.Chat)));
+        var controls = new MobileControls();
+        Check.Equal(Rectangle.Empty, MobileControls.Bounds(l, MobileControls.Role.ContextCamera));
+        var cam = MobileControls.Bounds(l, MobileControls.Role.CameraStick);
+        Check.Equal(cam.Width, cam.Height);
+        Check.Equal(MobileControls.Role.CameraStick, controls.Hit(l, cam.Center, true, false));
+        Check.False(MobileControls.RoundHit(cam, new Point(cam.Left, cam.Top)));
+        Check.Equal(Vector2.Zero, MobileControls.StickAxis(cam, cam.Center.ToVector2()));
+        Check.True(MobileControls.StickAxis(cam, cam.Center.ToVector2() + new Vector2(40, 0)).X > 0);
+    }
+
+    private static void GestureSeparation()
+    {
+        var layout = HudLayout.Create(800, 600, mobile: true);
+        var controls = new MobileControls();
+        void Event(int type, long id, float x, float y)
+        {
+            controls.EnqueueTouch(type, 1, id, x / (layout.ViewportWidth - 1), y / (layout.ViewportHeight - 1));
+            controls.ProcessEvents(layout, true, false);
+        }
+        Event(1, 1, 300, 80);
+        Check.False(controls.TryWorldCameraOrbit(out _));
+        Event(2, 1, 340, 80);
+        Check.True(controls.TryWorldCameraOrbit(out var orbit) && orbit.X > 0);
+        Event(2, 1, 300, 80);
+        Check.True(controls.TryWorldCameraOrbit(out orbit) && orbit.X < 0);
+        Event(3, 1, 300, 80);
+        Check.True(controls.WorldTap is null);
+        Event(1, 2, 300, 80);
+        Event(1, 3, 340, 80);
+        Event(2, 2, 280, 80);
+        Check.False(controls.TryWorldCameraOrbit(out _));
+        Event(3, 2, 280, 80);
+        Event(3, 3, 340, 80);
+        Check.True(controls.WorldTap is null);
+        Event(1, 4, 300, 80);
+        Event(3, 4, 302, 80);
+        Check.True(controls.WorldTap is Point);
+    }
+
+    private static void ItemTargetAction()
+    {
+        var controls = new MobileControls();
+        var layout = HudLayout.Create(1080, 2400, mobile: true);
+        var bounds = MobileControls.Bounds(layout, MobileControls.Role.ItemNext);
+        Check.Equal(MobileControls.Role.ItemNext, controls.Hit(layout, bounds.Center, true, false));
+        controls.OnPress(MobileControls.Role.ItemNext);
+        Check.True(controls.ItemNextRequested && !controls.LootRequested && !controls.TargetNextRequested);
+        controls.Reset();
+        Check.False(controls.ItemNextRequested);
+        var a = Guid.Parse("00000000-0000-0000-0000-000000000001");
+        var b = Guid.Parse("00000000-0000-0000-0000-000000000002");
+        Check.True(PristonTale.Gameplay.World.Remote.GroundLootPresentation.CompareMobileDrops(1, b, 2, a) < 0);
+        Check.True(PristonTale.Gameplay.World.Remote.GroundLootPresentation.CompareMobileDrops(1, a, 1, b) < 0);
+        Check.True(PristonTale.Gameplay.World.Remote.GroundLootPresentation.CompareMobileDrops(1, b, 1, a) > 0);
     }
 
     private static void CameraDragAxisIsBoundedAndStopsWhenStationary()

@@ -23,6 +23,7 @@ public sealed class HudPainter : IDisposable
     private HashSet<char> _glyphs;
     private readonly HudSprites _sprites;
     private readonly Texture2D _white;
+    private readonly Texture2D _round;
     private readonly Texture2D _nameBox;
     private readonly Texture2D _nameBoxHighlighted;
     private readonly Texture2D _clanMark;
@@ -40,6 +41,18 @@ public sealed class HudPainter : IDisposable
         _sprites = sprites;
         _white = new Texture2D(batch.GraphicsDevice, 1, 1);
         _white.SetData([Color.White]);
+        const int circleSize = 64;
+        var circle = new Color[circleSize * circleSize];
+        for (var y = 0; y < circleSize; y++)
+        for (var x = 0; x < circleSize; x++)
+        {
+            var dx = x + .5f - circleSize / 2f;
+            var dy = y + .5f - circleSize / 2f;
+            var coverage = Math.Clamp(circleSize / 2f - MathF.Sqrt(dx * dx + dy * dy) + .5f, 0f, 1f);
+            circle[y * circleSize + x] = Color.White * coverage;
+        }
+        _round = new Texture2D(batch.GraphicsDevice, circleSize, circleSize);
+        _round.SetData(circle);
         _nameBox = NameBoxTexture(batch.GraphicsDevice, new Color(170, 136, 65), new Color(98, 84, 48));
         _nameBoxHighlighted = NameBoxTexture(batch.GraphicsDevice, new Color(236, 200, 110), new Color(150, 120, 60));
         _clanMark = ClanMarks.Default(batch.GraphicsDevice);
@@ -183,6 +196,23 @@ public sealed class HudPainter : IDisposable
 
     // Original colour box fills are straight RGBA.
     public void ColorBox(Rectangle bounds, int r, int g, int b, int a) => Fill(bounds, Color.FromNonPremultiplied(r, g, b, a));
+
+    // A cached antialiased circle, or two half-circles with a filled strip for wider controls.
+    public void RoundBox(Rectangle bounds, int r, int g, int b, int a)
+    {
+        if (bounds.Width <= 0 || bounds.Height <= 0) return;
+        var tint = Color.FromNonPremultiplied(r, g, b, a);
+        if (bounds.Width <= bounds.Height)
+        {
+            _batch.Draw(_round, bounds, tint);
+            return;
+        }
+        var left = bounds.Height / 2;
+        var right = bounds.Height - left;
+        _batch.Draw(_round, new Rectangle(bounds.Left, bounds.Top, left, bounds.Height), new Rectangle(0, 0, 32, 64), tint);
+        Fill(new Rectangle(bounds.Left + left, bounds.Top, bounds.Width - bounds.Height, bounds.Height), tint);
+        _batch.Draw(_round, new Rectangle(bounds.Right - right, bounds.Top, right, bounds.Height), new Rectangle(32, 0, 32, 64), tint);
+    }
 
     public void Text(string value, int x, int y, Color? color = null, bool shadow = true) => Text(value, x, y, color ?? Color.White, shadow, Point.Zero);
 
@@ -493,6 +523,7 @@ public sealed class HudPainter : IDisposable
     public void Dispose()
     {
         _white.Dispose();
+        _round.Dispose();
         _nameBox.Dispose();
         _nameBoxHighlighted.Dispose();
         _clanMark.Dispose();

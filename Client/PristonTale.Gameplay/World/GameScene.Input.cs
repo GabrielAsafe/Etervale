@@ -39,6 +39,8 @@ public sealed partial class GameScene
     internal Point? MobileTap { get; set; } // ETERVALE_MOBILE_TARGET_LOOT_V28
     internal bool MobileSelectNext { get; set; }
     internal bool MobileLootNearest { get; set; }
+    internal bool MobileItemNext { get; set; }
+    private Guid _mobileDropId;
     internal bool MobileTalkNearest { get; set; } // ETERVALE_MOBILE_HUD_EDITOR_V33 // ETERVALE_MOBILE_UI_V32
     private bool _mobileMoving;
 
@@ -116,6 +118,12 @@ public sealed partial class GameScene
                     if (_attackInput.TargetId!=0 && _attackInput.TargetId!=target) ClearAttackTarget();
                     _targetSelection.Trace(target);
                 }
+            }
+            if (MobileItemNext && _groundLoot is not null)
+            {
+                if (_groundLoot.TryFindNextMobile(PlayerFeet, 240f, _mobileDropId, out var next, out _))
+                    _mobileDropId = next;
+                else _mobileDropId = Guid.Empty;
             }
             if (MobileTap is Point screenPoint) SelectMobileWorldPoint(screenPoint);
         }
@@ -266,8 +274,13 @@ public sealed partial class GameScene
         var mouse = new MouseState(point.X,point.Y,0,
             ButtonState.Released,ButtonState.Released,ButtonState.Released,
             ButtonState.Released,ButtonState.Released);
-        if (TryPickLoot(mouse)) return;
-        if (_remote is null || !TryCursorRay(mouse,out var ray)
+        if (!TryCursorRay(mouse,out var ray)) return;
+        if (_groundLoot is not null && _groundLoot.Pick(point, ray, out var dropId, out _, ShowAllDropLabels))
+        {
+            _mobileDropId = dropId;
+            return;
+        }
+        if (_remote is null
             || !_remote.TryPick(ray,_remote.SelfEntityId,out var id,out var kind)) return;
         if (kind==EntityKind.Monster || kind==EntityKind.Player && Fights(id))
         {
@@ -291,13 +304,25 @@ public sealed partial class GameScene
     {
         if (_groundLoot is null || _lootInteraction is null || _lootInteraction.Busy || _playerBody is null)
             return false;
-        if (!_groundLoot.TryFindNearest(PlayerFeet,240f,out var id,out var position))
+        if (_mobileDropId == Guid.Empty)
+        {
+            // First choose a drop; a second LOOT press confirms the exact highlighted item.
+            if (_groundLoot.TryFindNextMobile(PlayerFeet, 240f, Guid.Empty, out var next, out _))
+                _mobileDropId = next;
             return false;
+        }
+        var id = _mobileDropId;
+        if (!_groundLoot.TryGet(id, out var position))
+        {
+            _mobileDropId = Guid.Empty;
+            return false;
+        }
         if (!GroundTraversal.CanReachSurface(PlayerFeet,position,_groundFloorQuery))
             return false;
         ClearAttackTarget();
         _npcTargetId=0;
         _lootInteraction.Select(id);
+        _mobileMoving = false;
         _moveTarget=new Vector2(position.X,position.Z);
         _hasMoveTarget=true;
         _reports.Request();
@@ -514,6 +539,15 @@ public sealed partial class GameScene
     {
         var mouse = Mouse.GetState();
         HoveredDropId = Guid.Empty;
+        if (OperatingSystem.IsAndroid() && _mobileDropId != Guid.Empty)
+        {
+            if (_groundLoot is not null && _groundLoot.TryGet(_mobileDropId, out _))
+            {
+                HoveredDropId = _mobileDropId;
+                return;
+            }
+            _mobileDropId = Guid.Empty;
+        }
         if (_groundLoot is not null && _camera is not null && !PointerCaptured && CameraInputEnabled && TryCursorRay(mouse, out var ray)
             && _groundLoot.Pick(mouse.Position, ray, out var id, out _, ShowAllDropLabels))
         {
