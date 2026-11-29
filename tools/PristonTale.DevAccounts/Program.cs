@@ -35,6 +35,9 @@ if (argv.Count == 0)
 }
 var command = argv[0].ToLowerInvariant();
 
+if (command is "transfer-export" or "transfer-import")
+    return LocalTransferCommand.Run(argv, DataPath.Resolve(sqlitePath), connection, requestedSqlitePath);
+
 var services = new ServiceCollection();
 services.AddLogging(); // no provider — the migrator's ILogger is a no-op; results/errors print to console
 if (connection is not null)

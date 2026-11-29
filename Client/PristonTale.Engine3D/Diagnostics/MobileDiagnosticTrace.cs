@@ -25,7 +25,7 @@ public static class MobileDiagnosticTrace
         }
 
         var elapsed = Stopwatch.GetElapsedTime(_startedAt).TotalMilliseconds;
-        sink("ETERVALE_BOOT", FormattableString.Invariant($"stage={stage} elapsed_ms={elapsed:F1}"));
+        sink("ETERVALE_BOOT", FormattableString.Invariant($"stage={stage} elapsed_ms={elapsed:F1} heap_mib={GC.GetTotalMemory(false) / 1048576}"));
     }
 
     public static void WritePerformance(string message) => _sink?.Invoke("ETERVALE_PERF", message);

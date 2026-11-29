@@ -33,8 +33,11 @@ public class Game1 : Game
     private PresentationController Presentation => _presentationController ?? throw new InvalidOperationException("Presentation is not initialized.");
     private Task? _shutdown;
 
-    public Game1(string? settingsPath = null)
+    private readonly string? _serverAddressOverride;
+
+    public Game1(string? settingsPath = null, string? serverAddressOverride = null)
     {
+        _serverAddressOverride = serverAddressOverride;
         Mouse.EtervaleAndroid = OperatingSystem.IsAndroid();
         Microsoft.Xna.Framework.Graphics.GraphicsDevice.EtervaleAndroidDeferredFinalizers = OperatingSystem.IsAndroid();
         _settingsStore = new ClientSettingsStore(settingsPath ?? ClientSettingsStore.DefaultPath, ConsoleClientLog.Instance);
@@ -70,7 +73,7 @@ public class Game1 : Game
         MobileDiagnosticTrace.Mark("game_load_content_begin");
         _presentationController = new PresentationController(_presentation, _settingsStore, _graphics, Window);
         MobileDiagnosticTrace.Mark("presentation_configured");
-        _client = new GameClient(GraphicsDevice, Content, ResolveAssetRoot(), ResolveServerAddress(_presentation.Requested.ServerAddress), _presentation);
+        _client = new GameClient(GraphicsDevice, Content, ResolveAssetRoot(), ResolveServerAddress(_serverAddressOverride ?? _presentation.Requested.ServerAddress), _presentation);
         Client.LoadContent();
 #if DEBUG
         if (PristonTale.Gameplay.Screens.Framework.AndroidRegressionSession.Active)

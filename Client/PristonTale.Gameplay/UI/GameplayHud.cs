@@ -35,12 +35,111 @@ public sealed partial class GameplayHud : IDisposable
     private readonly HudPainter _painter;
     internal MobileControls Mobile { get; } = new();
     private bool _mobileIme;
+    private enum MobileTextBox { None, Count, ShopSign, ClanName }
+    private MobileTextBox _mobileTextBox;
+    private bool _mobileBoxImeSuppressed;
+
+    private MobileTextBox CurrentMobileTextBox =>
+        _countBox.IsOpen ? MobileTextBox.Count
+        : _personalShop.SignOpen ? MobileTextBox.ShopSign
+        : _clanWindow.Typing ? MobileTextBox.ClanName
+        : MobileTextBox.None;
+
+    private bool MobileKeyboardWanted =>
+        CurrentMobileTextBox == MobileTextBox.None
+            ? KeyboardCaptured
+            : !_mobileBoxImeSuppressed
+                && (CurrentMobileTextBox != MobileTextBox.ClanName
+                    || !_clanWindow.Pending);
+
+    private void SyncMobileTextBox()
+    {
+        var box = CurrentMobileTextBox;
+        if (_mobileTextBox != box)
+        {
+            _mobileTextBox = box;
+            _mobileBoxImeSuppressed = false;
+        }
+    }
+
+    private void SyncMobileKeyboard()
+    {
+        SyncMobileTextBox();
+
+        if (_mobileIme != MobileKeyboardWanted)
+        {
+            _mobileIme = MobileKeyboardWanted;
+            LoginPanel.AndroidKeyboardRequested?.Invoke(_mobileIme);
+        }
+    }
+
+    private void UpdateMobileTextFocus(
+        KeyboardState keyboard, bool clicked,
+        Point pointer, char[] typed)
+    {
+        if (!OperatingSystem.IsAndroid())
+            return;
+
+        SyncMobileTextBox();
+
+        if (_mobileTextBox == MobileTextBox.None)
+            return;
+
+        if (Pressed(keyboard, Keys.Enter)
+            || Array.IndexOf(typed, '\n') >= 0
+            || Array.IndexOf(typed, '\r') >= 0)
+        {
+            _mobileBoxImeSuppressed = true;
+            return;
+        }
+
+        if (!clicked)
+            return;
+
+        var bounds = HudMessageBox.Bounds;
+
+        var inputHit = _mobileTextBox switch
+        {
+            MobileTextBox.Count =>
+                HudCountBox.Field.Contains(pointer)
+                && !HudCountBox.Up.Contains(pointer)
+                && !HudCountBox.Down.Contains(pointer),
+
+            MobileTextBox.ShopSign =>
+                new Rectangle(bounds.X + 8, bounds.Y + 35,
+                    bounds.Width - 16, 45).Contains(pointer),
+
+            MobileTextBox.ClanName =>
+                !_clanWindow.Pending
+                && new Rectangle(
+                    HudNpcPanel.TextLeft,
+                    HudNpcPanel.TextTop,
+                    HudNpcPanel.TextWidth,
+                    Math.Max(0,
+                        HudNpcPanel.ServiceButton(0, 2).Y
+                        - HudNpcPanel.TextTop)).Contains(pointer),
+
+            _ => false
+        };
+
+        _mobileBoxImeSuppressed = !inputHit;
+
+        // Permite reabrir o IME mesmo após o Android o esconder.
+        if (inputHit && _mobileIme)
+            LoginPanel.AndroidKeyboardRequested?.Invoke(true);
+    }
+
+    private bool TypedBoxKeyPressed(Keys key) =>
+        !(OperatingSystem.IsAndroid() && key == Keys.Enter)
+        && Pressed(_typingKeyboard, key);
     internal bool MobileTyping => KeyboardCaptured || _countBox.IsOpen || _personalShop.SignOpen || _clanWindow.Typing;
     internal bool MobileBackAllowed => !PlayerDead && !_context.Presentation.AwaitingConfirmation
         && (MobileTyping || _chat.Window.Open || BlocksWorld || HoldsPlayer || _settingsOpen || _systemMenu
-            || _inventorySlide.Open || _statusSlide.Open || _skillSlide.Open || _questWindow.Open || _partyWindow.Open || _helpWindow.IsOpen);
+            || _inventorySlide.Open || _statusSlide.Open || _skillSlide.Open || _questWindow.Open || _partyWindow.Open || _helpWindow.IsOpen
+             || SiegeResultShown || _bellatraResult.IsOpen);
     internal bool MobileOverlayAllowed => !PlayerDead && !BlocksWorld && !SideWindowOpen && !_settingsOpen
         && !_systemMenu && !_questWindow.Visible && !_partyWindow.Visible && !HoldsPlayer && !MobileTyping
+        && !_helpWindow.IsOpen && !SiegeResultShown && !_bellatraResult.IsOpen
         && !_context.Presentation.AwaitingConfirmation;
     internal bool MobileSkillPanel => Mobile.Enabled && _skillSlide.FullyOpen && _skillMaster == 0
         && !PlayerDead && !ModalOpen && !_settingsOpen && !_systemMenu && !MobileTyping && !HoldsPlayer
@@ -362,6 +461,14 @@ public sealed partial class GameplayHud : IDisposable
 
     public bool ClosePanel()
     {
+        if (OperatingSystem.IsAndroid() && _mobileIme
+            && CurrentMobileTextBox != MobileTextBox.None)
+        {
+            _mobileBoxImeSuppressed = true;
+            SyncMobileKeyboard();
+            return true;
+        }
+
         if (_countBox.IsOpen)
         {
             _countBox.Close();
@@ -421,11 +528,8 @@ public sealed partial class GameplayHud : IDisposable
         var elapsed = now - _lastUpdate;
         _lastUpdate = now;
         Update(state, Mobile.Merge(Keyboard.GetState()), Mobile.HudMouse(Mouse.GetState()), elapsed);
-        if (OperatingSystem.IsAndroid() && _mobileIme != MobileTyping)
-        {
-            _mobileIme = MobileTyping;
-            LoginPanel.AndroidKeyboardRequested?.Invoke(_mobileIme);
-        }
+        if (OperatingSystem.IsAndroid())
+            SyncMobileKeyboard();
     }
 
     internal void Update(OwnerState state, KeyboardState keyboard, MouseState mouse, double elapsedSeconds = 1)
@@ -545,22 +649,23 @@ public sealed partial class GameplayHud : IDisposable
         // A click the HUD takes stays its own when it closes the window under it (a close button over the ground).
         var clickTaken = clicked && Captures(layout, pointer, design);
         var typedText = _context.TypedText.Drain();
+        UpdateMobileTextFocus(keyboard, clicked, pointer, typedText);
         // A count box or the shop's sign box takes the keyboard: neither the chat nor a game key sees what is typed there.
         var boxTyping = _countBox.IsOpen || _personalShop.SignOpen || _clanWindow.Typing;
         if (_countBox.IsOpen)
         {
             _typingKeyboard = keyboard;
-            _countBox.Type(typedText, _typedKey ??= key => Pressed(_typingKeyboard, key));
+            _countBox.Type(typedText, _typedKey ??= TypedBoxKeyPressed);
         }
         else if (_personalShop.SignOpen)
         {
             _typingKeyboard = keyboard;
-            _personalShop.Type(typedText, _typedKey ??= key => Pressed(_typingKeyboard, key), _canDraw ??= _painter.CanDraw, _measure ??= _painter.Measure);
+            _personalShop.Type(typedText, _typedKey ??= TypedBoxKeyPressed, _canDraw ??= _painter.CanDraw, _measure ??= _painter.Measure);
         }
         else if (_clanWindow.Typing)
         {
             _typingKeyboard = keyboard;
-            _clanWindow.Type(typedText, _typedKey ??= key => Pressed(_typingKeyboard, key), _canDraw ??= _painter.CanDraw);
+            _clanWindow.Type(typedText, _typedKey ??= TypedBoxKeyPressed, _canDraw ??= _painter.CanDraw);
         }
         else if (_crystalDismiss.Confirming && !_chat.Window.Focused && Pressed(keyboard, Keys.Enter))
         {
@@ -722,7 +827,10 @@ public sealed partial class GameplayHud : IDisposable
 
         Combat.DrawTarget(_painter, layout, TargetId, _context.Presentation.Requested.ClassicTargetHealthBar, _portrait.Texture(TargetId),
             ShowsPlayerButtons);
-        if (ShowsPlayerButtons)
+        var socialAboveMobile = Mobile.Enabled
+            && MobileOverlayAllowed && !Mobile.MenuCaptures;
+
+        if (ShowsPlayerButtons && !socialAboveMobile)
         {
             HudPlayerButtons.Draw(_painter, HudCombat.TargetFrame(layout), pointer, ClanButton);
         }
@@ -809,8 +917,11 @@ public sealed partial class GameplayHud : IDisposable
         }
 
         _painter.Flush();
-        _helpPet.Draw(_painter, pointer);
-        DrawHelp(pointer);
+        if (!socialAboveMobile)
+        {
+            _helpPet.Draw(_painter, pointer);
+            DrawHelp(pointer);
+        }
 
         var trainer = _skillSlide.FullyOpen ? _skillMaster : 0;
         _skills.DrawMasterBox(_painter, _state, trainer, trainer != 0 && _quests.ClassChangeNpc == trainer);
@@ -932,13 +1043,37 @@ public sealed partial class GameplayHud : IDisposable
         _painter.Flush();
         _premium.DrawHover(_painter, pointer, _clock.Elapsed.TotalMilliseconds);
         _painter.Flush();
-        _partyRequest.Draw(_painter, pointer, _clock.Elapsed.TotalMilliseconds);
-        _clanRequest.Draw(_painter, pointer, _clock.Elapsed.TotalMilliseconds);
-        _tradeRequest.Draw(_painter, pointer, _clock.Elapsed.TotalMilliseconds);
+        if (!socialAboveMobile)
+        {
+            _partyRequest.Draw(_painter, pointer, _clock.Elapsed.TotalMilliseconds);
+            _clanRequest.Draw(_painter, pointer, _clock.Elapsed.TotalMilliseconds);
+            _tradeRequest.Draw(_painter, pointer, _clock.Elapsed.TotalMilliseconds);
+        }
         _restart.Draw(_painter, layout, pointer, RestartOffer?.FieldOpen == true, InCastleField);
         _painter.Flush();
         _notice.Draw(_painter, layout);
         Mobile.Draw(_painter, layout, MobileOverlayAllowed, MobileBackAllowed, _state, skillPanel: MobileSkillPanel); // ETERVALE_MOBILE_HUD_EDITOR_V33
+        if (socialAboveMobile)
+        {
+            _painter.Flush();
+
+            if (ShowsPlayerButtons)
+                HudPlayerButtons.Draw(_painter, HudCombat.TargetFrame(layout), pointer, ClanButton);
+
+            _partyRequest.Draw(_painter, pointer, _clock.Elapsed.TotalMilliseconds);
+            _clanRequest.Draw(_painter, pointer, _clock.Elapsed.TotalMilliseconds);
+            _tradeRequest.Draw(_painter, pointer, _clock.Elapsed.TotalMilliseconds);
+        }
+
+        // A ajuda desenhada sobre os controlos mobile mantém
+        // a mesma prioridade que o encaminhamento dos toques.
+        if (socialAboveMobile)
+        {
+            _painter.Flush();
+            _helpPet.Draw(_painter, pointer);
+            DrawHelp(pointer);
+        }
+
         _painter.End();
         DrawBellatraShow();
     }

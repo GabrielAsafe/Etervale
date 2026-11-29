@@ -177,11 +177,26 @@ internal sealed class CharacterSelectScene
             for (var faceIndex = 0; faceIndex < CharacterFace.FaceCount; faceIndex++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                preparations.Add(_playerComposer.PrepareAsync(_assetRoot, visuals, faceIndex));
+                preparations.Add(PrepareJobFaceAsync(
+                    jobs[jobIndex], visuals, faceIndex));
             }
         }
 
         await Task.WhenAll(preparations).WaitAsync(cancellationToken);
+    }
+
+    private async Task PrepareJobFaceAsync(
+        PlayerClass job, CharacterVisualSet visuals, int faceIndex)
+    {
+        try
+        {
+            await _playerComposer.PrepareAsync(_assetRoot, visuals, faceIndex);
+        }
+        catch (Exception ex)
+        {
+            _log.Error($"[CharSelect] Model failed: class={job}, face={faceIndex}, visuals={visuals}", ex);
+            throw;
+        }
     }
 
     public void BuildJobLineup(CharacterBrood brood)

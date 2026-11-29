@@ -56,6 +56,7 @@ internal static class MobileHudLayoutTests
     {
         yield return ("apk71: bootstrap atlas transfers cover every row with bounded chunks", BootstrapAtlasRowsAsync);
         yield return ("apk68: HUD atlas generated manifest keeps required and unknown field checks", GeneratedManifestAsync);
+        yield return Case("mobile social: request buttons capture touches", SocialTouch);
         yield return Case("apk70: item target is a separate circular action", ItemTargetAction);
         yield return Case("apk70: touch drag and pinch never select a target", GestureSeparation);
         yield return Case("mobile HUD: MobileLayoutFitsAndPointerUsesSameScale (1280, 720)", static () => MobileLayoutFitsAndPointerUsesSameScale(1280, 720));
@@ -96,6 +97,54 @@ internal static class MobileHudLayoutTests
         run();
         return Task.CompletedTask;
     });
+
+    private static void SocialTouch()
+    {
+        foreach (var size in new[] {
+            new Point(1280, 720),
+            new Point(2400, 1080),
+            new Point(1080, 2400)
+        })
+        {
+            var layout = HudLayout.Create(size.X, size.Y, mobile: true);
+            var request = new PristonTale.Gameplay.UI.Widgets.HudRequestBox(
+                PristonTale.Gameplay.UI.Parties.HudPartyArt.Request, 30000);
+
+            var controls = new MobileControls
+            {
+                SocialHit = (_, p) => request.Captures(p)
+            };
+
+            request.Show(123, "Player", "Party", 0);
+
+            foreach (var point in new[] { request.Ok.Center, request.Cancel.Center })
+            {
+                Check.Equal(MobileControls.Role.Hud,
+                    controls.Hit(layout, point, true, false));
+
+                controls.EnqueueTouch(1, 1, 1,
+                    (point.X + .25f) * layout.PixelScale / (size.X - 1),
+                    (point.Y + .25f) * layout.PixelScale / (size.Y - 1));
+
+                controls.ProcessEvents(layout, true, false);
+                Check.True(controls.IsRolePressed(MobileControls.Role.Hud));
+                Check.False(controls.TryWorldCameraOrbit(out _));
+
+                controls.EnqueueTouch(3, 1, 1,
+                    (point.X + .25f) * layout.PixelScale / (size.X - 1),
+                    (point.Y + .25f) * layout.PixelScale / (size.Y - 1));
+
+                controls.ProcessEvents(layout, true, false);
+                Check.False(controls.IsRolePressed(MobileControls.Role.Hud));
+                Check.True(controls.WorldTap is null);
+            }
+
+            request.Close();
+
+            Check.False(controls.Hit(layout, request.Ok.Center, true, false)
+                == MobileControls.Role.Hud);
+        }
+    }
 
     private static void KeyboardMerge()
     {

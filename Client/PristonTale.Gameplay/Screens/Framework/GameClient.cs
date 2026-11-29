@@ -118,7 +118,8 @@ public sealed class GameClient : IDisposable
         }
 
         MobileDiagnosticTrace.Mark("sky_bootstrap_begin");
-        if (System.Environment.GetEnvironmentVariable("ETERVALE_H700_SKIP_SKY") == "1")
+        if (MobileGraphicsPolicy.LowMemory
+            || System.Environment.GetEnvironmentVariable("ETERVALE_H700_SKIP_SKY") == "1")
         {
             ConsoleClientLog.Instance.Warn("[H700] Sky bootstrap ignorado para poupar RAM.");
             _sky = null;
@@ -355,6 +356,18 @@ public sealed class GameClient : IDisposable
     {
         _menuControls.Reset();
         _screen?.Dispose();
+
+        if (MobileGraphicsPolicy.LowMemory)
+        {
+            _screen = null;
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+
+            MobileDiagnosticTrace.Mark("low_memory_screen_transition");
+        }
+
         _screen = next;
         _screen.Enter();
     }
