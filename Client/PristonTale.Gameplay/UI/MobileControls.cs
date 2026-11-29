@@ -12,7 +12,7 @@ namespace PristonTale.Gameplay.UI;
 internal sealed class MobileControls
 {
     internal enum Role { None, World, Stick, Toggle, Attack, Skill, Inventory, Skills, Status, Quest, Potion1, Potion2, Potion3, Camera, Settings, ControlSettings, Chat, Size, Opacity, Hand, Reset, Done, Back, TargetNext, ContextCamera,
-        Menu, Loot, Map, Party, Run, System, Talk, Edit, EditSave, EditDefault, Vitals, Minimap, SkillF1, SkillF2, SkillF3, SkillF4, SkillF5, SkillF6, SkillF7, SkillF8, Diagnostics, CameraStick, ItemNext }
+        Menu, Loot, Map, Party, Run, System, Talk, Edit, EditSave, EditDefault, Vitals, Minimap, SkillF1, SkillF2, SkillF3, SkillF4, SkillF5, SkillF6, SkillF7, SkillF8, Diagnostics, CameraStick, ItemNext, Hud }
     private readonly record struct Finger(Role Role, Vector2 Start, Vector2 Position, bool Dragged = false);
     private readonly record struct Touch(int Type, long Device, long Id, float X, float Y);
     private readonly Dictionary<(long, long), Finger> _fingers = new();
@@ -69,6 +69,8 @@ internal sealed class MobileControls
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { }
         _options.Size = Math.Clamp(_options.Size, 80, 120); _options.Opacity = Math.Clamp(_options.Opacity, 40, 100);
     }
+    internal Func<HudLayout, Point, bool> SocialHit { get; set; }
+
     public bool Enabled => OperatingSystem.IsAndroid();
     public Vector2 Movement { get; private set; }
     public Vector2 Orbit { get; private set; }
@@ -356,6 +358,10 @@ internal sealed class MobileControls
             if (Box(l, Role.Menu).Contains(p)) return Role.Menu;
             return Role.None; // EDITAR nunca envia cliques ao cenário.
         }
+        // Social requests must take priority over overlapping mobile controls.
+        if (!_moreOpen && SocialHit?.Invoke(l, p) == true)
+            return Role.Hud;
+
         if(Box(l,Role.Toggle).Contains(p))return Role.Toggle;
         if(Box(l,Role.Menu).Contains(p))return Role.Menu;
         if(_moreOpen)
@@ -650,8 +656,15 @@ internal sealed class MobileControls
         }
         _oldStart=start; _oldBack=back; _oldR3=r3;
         bool world=false, stick=false, camera=false;
+        Vector2? hudPointer = null;
         foreach(var f in _fingers.Values)
         {
+            if (f.Role == Role.Hud)
+            {
+                hudPointer ??= f.Position * l.PixelScale;
+                continue;
+            }
+
             if(f.Role==Role.World&&!world&&!_config)
             {
                 // ETERVALE_MOBILE_TAP_UI_V27: menus abertos recebem toque; cenário livre não recebe clique.
@@ -695,6 +708,16 @@ internal sealed class MobileControls
         }
         else if (!gameplay || !available || typing || _config || _moreOpen || _editing) _cameraDragFinger=null;
         if(world && ForwardWorldTouchToHud(gameplay, available)) WorldActionOnly=false;
+        if (hudPointer is { } pointer)
+        {
+            _cursor = pointer;
+            left = true;
+            right = false;
+            UiTouchOnly = true;
+            WorldActionOnly = false;
+            WorldTap = null;
+        }
+
         if(_config || _configWasOpen || _editing) { left=right=false; Movement=Orbit=Vector2.Zero; _keys.Clear(); }
         else if(_moreOpen) { left=right=false; Movement=Orbit=Vector2.Zero; }
         // Native SDL filters touch-generated mouse events. Physical mouse still works.

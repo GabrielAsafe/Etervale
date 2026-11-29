@@ -626,6 +626,7 @@ struct MGG_Shader
 
 	VkDescriptorPoolCreateInfo* poolInfo;
 	VkDescriptorPool pool;
+	std::vector<VkDescriptorPool> descriptorPools;
 
 	std::queue<MGVK_DescriptorInfo*> freeSets;
 	std::multimap<uint32_t, MGVK_DescriptorInfo*> usedSets;   // Etervale fork: hash → sets, key compared in full
@@ -4453,11 +4454,34 @@ static void MGVK_UpdateRenderPass(MGG_GraphicsDevice* device, FrameCounter curre
 	device->deferredOcclusionQueries.clear();
 }
 
+// ETERVALE_ANDROID_DESCRIPTOR_MEMORY
+#if defined(__ANDROID__)
+static const int DefaultPoolSize = 256;
+#else
 static const int DefaultPoolSize = 16384;
+#endif
 
 static void MGVK_FillDescriptorSetCache(MGG_GraphicsDevice* device, MGG_Shader* shader)
 {
-	// Pre-fill the free descriptor sets now.
+	// Allocate another pool only when more descriptors are needed.
+	VkDescriptorPool pool = VK_NULL_HANDLE;
+
+	VkResult poolResult = vkCreateDescriptorPool(
+		device->device, shader->poolInfo, nullptr, &pool);
+
+	VK_CHECK_RESULT(poolResult);
+	if (poolResult != VK_SUCCESS)
+		std::abort();
+
+	shader->descriptorPools.push_back(pool);
+	shader->pool = pool;
+
+#if defined(__ANDROID__)
+	__android_log_print(ANDROID_LOG_INFO, "ETERVALE_VK_MEMORY",
+		"shader=%u pools=%zu sets_per_pool=%d",
+		shader->id, shader->descriptorPools.size(), DefaultPoolSize);
+#endif
+
 	VkDescriptorSetAllocateInfo alloc_info = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
 	alloc_info.descriptorPool = shader->pool;
 	alloc_info.descriptorSetCount = 1;
@@ -4470,6 +4494,8 @@ static void MGVK_FillDescriptorSetCache(MGG_GraphicsDevice* device, MGG_Shader* 
 
 		VkResult res = vkAllocateDescriptorSets(device->device, &alloc_info, &info->set);
 		VK_CHECK_RESULT(res);
+		if (res != VK_SUCCESS)
+			std::abort();
 		VK_SET_OBJECT_NAME(device->device, info->set, VK_OBJECT_TYPE_DESCRIPTOR_SET, "MGVK_DescriptorInfo.set (Shader id: %u, index: %d)", shader->id, i);
 	}
 }
@@ -7326,7 +7352,7 @@ MGG_Shader* MGG_Shader_Create(MGG_GraphicsDevice* device, MGShaderStage stage, m
 		{
 			auto& b = layoutBindings[i];
 			pool_sizes[i].type = b.descriptorType;
-			pool_sizes[i].descriptorCount = DefaultPoolSize;
+			pool_sizes[i].descriptorCount = DefaultPoolSize * b.descriptorCount;
 		}
 
 		shader->poolInfo = new VkDescriptorPoolCreateInfo();
@@ -7336,13 +7362,13 @@ MGG_Shader* MGG_Shader_Create(MGG_GraphicsDevice* device, MGShaderStage stage, m
 		shader->poolInfo->poolSizeCount = layoutBindings.size();
 		shader->poolInfo->pPoolSizes = pool_sizes;
 
-		res = vkCreateDescriptorPool(device->device, shader->poolInfo, nullptr, &shader->pool);
-		VK_CHECK_RESULT(res);
-		VK_SET_OBJECT_NAME(device->device, shader->pool, VK_OBJECT_TYPE_DESCRIPTOR_POOL, "MGG_Shader.pool (id: %u)", shader->id);
+		shader->pool = VK_NULL_HANDLE;
 	}
 
-	// Pre-fill the free descriptor sets now.
+	// Android allocates descriptor sets lazily.
+#if !defined(__ANDROID__)
 	MGVK_FillDescriptorSetCache(device, shader);
+#endif
 
 	// Prepare the write descriptor set for updates at runtime. (Etervale fork: storage buffers take a buffer info too.)
 	size_t bufferBindings = 0;
@@ -7519,8 +7545,11 @@ static void MGVK_DestroyShaderNow(MGG_GraphicsDevice* device, MGG_Shader* shader
 	}
 
 	// Pool destruction releases the sets before their layout and module are destroyed.
-	if (shader->pool != VK_NULL_HANDLE)
-		vkDestroyDescriptorPool(device->device, shader->pool, nullptr);
+	for (auto pool : shader->descriptorPools)
+		vkDestroyDescriptorPool(device->device, pool, nullptr);
+
+	shader->descriptorPools.clear();
+	shader->pool = VK_NULL_HANDLE;
 	vkDestroyDescriptorSetLayout(device->device, shader->setLayout, nullptr);
 	if (shader->poolInfo)
 	{

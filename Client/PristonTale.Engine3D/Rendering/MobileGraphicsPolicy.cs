@@ -16,7 +16,7 @@ public static class MobileGraphicsPolicy
     public static int ScalePercent(MobileResolution resolution) => resolution switch
     {
         MobileResolution.Medium => 75,
-        MobileResolution.Low => 50,
+        MobileResolution.Low => LowMemory ? 25 : 50,
         _ => 100
     };
 
@@ -27,12 +27,17 @@ public static class MobileGraphicsPolicy
         return (MobileResolution)((index + (backwards ? -1 : 1) + count) % count);
     }
 
+    public static bool LowMemory =>
+        OperatingSystem.IsAndroid()
+        && System.Environment.GetEnvironmentVariable(
+            "ETERVALE_ANDROID_LOW_MEMORY") == "1";
+
     public static ClientSettings Apply(ClientSettings settings) => settings with
     {
-        MobileResolution = Enum.IsDefined(settings.MobileResolution) ? settings.MobileResolution : MobileResolution.High,
+        MobileResolution = LowMemory ? MobileResolution.Low : Enum.IsDefined(settings.MobileResolution) ? settings.MobileResolution : MobileResolution.High,
         Quality = GraphicsQuality.Custom,
-        RealisticSky = settings.MobileRealisticSky,
-        ShadowsEnabled = settings.MobileRealisticSky,
+        RealisticSky = !LowMemory && settings.MobileRealisticSky,
+        ShadowsEnabled = !LowMemory && settings.MobileRealisticSky,
         CloudQuality = CloudQuality.Low,
         ShadowMapSize = 1024,
         ShadowCascades = 2,
@@ -56,7 +61,8 @@ public static class MobileGraphicsPolicy
         ColorGrading = false,
         Sharpening = 0f,
         LocalLightLimit = 8,
-        MaxFps = 60,
+        WeatherEnabled = !LowMemory && settings.WeatherEnabled,
+        MaxFps = LowMemory ? 30 : 60,
         BackgroundMaxFps = 30,
         VerticalSync = false
     };

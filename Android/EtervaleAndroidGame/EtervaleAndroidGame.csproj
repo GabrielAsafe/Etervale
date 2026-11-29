@@ -3,6 +3,7 @@
     <TargetFramework>net10.0-android</TargetFramework>
     <SupportedOSPlatformVersion>24</SupportedOSPlatformVersion>
     <OutputType>Exe</OutputType>
+    <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationId>com.etervale.game</ApplicationId>
@@ -41,4 +42,19 @@
     <AndroidNativeLibrary Include="$(EtervaleValidationLayer)"
                           Link="lib/arm64-v8a/libVkLayer_khronos_validation.so" />
   </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../Server/PristonTale.Server/PristonTale.Server.csproj" />
+  </ItemGroup>
+
+
+  <!-- Keep the pinned SQLite 3.53.3 native library.
+       Exclude the duplicate Android-specific native package. -->
+  <ItemGroup>
+    <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3.android"
+                      Version="2.1.13"
+                      ExcludeAssets="all"
+                      PrivateAssets="all" />
+  </ItemGroup>
+
 </Project>

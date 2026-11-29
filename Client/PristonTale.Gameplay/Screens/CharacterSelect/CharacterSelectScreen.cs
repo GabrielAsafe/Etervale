@@ -114,7 +114,10 @@ public sealed class CharacterSelectScreen : GameScreen
         MobileDiagnosticTrace.Mark("charselect_renderer_ready");
 
         var stage = _reader.ReadStage(AssetPath(LoginStagePath));
+        MobileDiagnosticTrace.Mark("charselect_stage_parsed");
+
         _renderer.AddStage(stage, Array.Empty<PristonModel>());
+        MobileDiagnosticTrace.Mark("charselect_stage_uploaded");
         MobileDiagnosticTrace.Mark("charselect_stage_ready");
 
         _cameraCtl = new CharacterSelectCamera(Context.GraphicsDevice, (int)State.CharacterSelect);
@@ -634,6 +637,8 @@ public sealed class CharacterSelectScreen : GameScreen
 
         _state = State.FaceSelect;
         _errorMessage = string.Empty;
+
+        LoginPanel.AndroidKeyboardRequested?.Invoke(true);
     }
 
     private void ReturnChosenJobToLineup() => _scene.ReturnToLineup(_jobSelected);
@@ -641,6 +646,20 @@ public sealed class CharacterSelectScreen : GameScreen
     private void UpdateFaceSelect(MouseState mouse, ReadOnlySpan<char> typed, double dtSeconds)
     {
         _nameField.Update(typed, dtSeconds);
+
+        if (OperatingSystem.IsAndroid() && _nameField.Focused)
+        {
+            var keyboard = Keyboard.GetState();
+
+            if ((keyboard.IsKeyDown(Keys.Enter)
+                && !_lastKeyboard.IsKeyDown(Keys.Enter))
+                || typed.IndexOf('\n') >= 0
+                || typed.IndexOf('\r') >= 0)
+            {
+                CloseNameKeyboard();
+                return;
+            }
+        }
         _faceHovered = -1;
         for (var index = 0; index < CharSelectLayout.FacesPerJob; index++)
         {
@@ -656,6 +675,16 @@ public sealed class CharacterSelectScreen : GameScreen
             return;
         }
         var cursor = new Vector2(mouse.X, mouse.Y);
+
+        if (OperatingSystem.IsAndroid()
+            && CharSelectLayout.FaceNameHit(Context.GraphicsDevice.Viewport, mouse.Position))
+        {
+            _nameField.Focused = true;
+            LoginPanel.AndroidKeyboardRequested?.Invoke(true);
+            return;
+        }
+
+        CloseNameKeyboard();
 
         for (var i = 0; i < CharSelectLayout.FacesPerJob; i++)
         {
@@ -674,6 +703,15 @@ public sealed class CharacterSelectScreen : GameScreen
         {
             return;
         }
+    }
+
+    private void CloseNameKeyboard()
+    {
+        if (!OperatingSystem.IsAndroid() || !_nameField.Focused)
+            return;
+
+        _nameField.Focused = false;
+        LoginPanel.AndroidKeyboardRequested?.Invoke(false);
     }
 
     private bool HandleCreateButtons(Vector2 cursor)
@@ -748,6 +786,7 @@ public sealed class CharacterSelectScreen : GameScreen
                 _scene.CloseFacePreview();
                 _jobSelected = -1;
                 _nameField.Focused = false;
+                LoginPanel.AndroidKeyboardRequested?.Invoke(false);
                 _assets.ClearFaceThumbs();
                 _state = State.JobSelect;
                 break;
@@ -766,10 +805,12 @@ public sealed class CharacterSelectScreen : GameScreen
         if (string.IsNullOrEmpty(name))
         {
             _errorMessage = ClientText.Get("CharSelect.EnterName");
+            LoginPanel.AndroidKeyboardRequested?.Invoke(true);
             return;
         }
         _audio.Play(LoginCue.GameStart);
         _errorMessage = string.Empty;
+        LoginPanel.AndroidKeyboardRequested?.Invoke(false);
         _busy = Busy.Creating;
         ResetBackendCall();
         _createTask = Context.Backend.CreateCharacterAsync(name, _scene.JobClass(_jobSelected), _faceIndex, _backendCts.Token);
@@ -812,7 +853,8 @@ public sealed class CharacterSelectScreen : GameScreen
         viewModel.FacePortrait = RenderFacePortrait(viewport);
 
         Context.GraphicsDevice.Clear(LoginClearColor);
-        _renderer.Draw(_cameraCtl.Camera);
+        _renderer.Draw(_cameraCtl.Camera,
+            MobileGraphicsPolicy.LowMemory ? 25 : 100);
 
         // Effects retain scene depth; the 2D view must remain last.
         if (_vfx is not null)
@@ -891,6 +933,9 @@ public sealed class CharacterSelectScreen : GameScreen
 
     public override void Dispose()
     {
+        if (_nameField?.Focused == true)
+            LoginPanel.AndroidKeyboardRequested?.Invoke(false);
+
         _backendCts?.Cancel();
         _backendCts?.Dispose();
         _audio?.Dispose();

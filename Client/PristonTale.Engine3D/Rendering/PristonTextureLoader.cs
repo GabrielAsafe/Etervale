@@ -348,7 +348,27 @@ public sealed class PristonTextureLoader : IDisposable
 
         var cutout = PristonMaterialRuntimeFactory.IsCutOut(path, opacity);
         var levels = IsPbrData(name) ? PristonMipChain.BuildData(image.Pixels, image.Width, image.Height) : PristonMipChain.Build(image.Pixels, image.Width, image.Height, cutout ? AlphaCutoffByte : (byte)0);
-        return new PreparedTexture(image.Width, image.Height, levels);
+        var width = image.Width;
+        var height = image.Height;
+
+        if (MobileGraphicsPolicy.LowMemory)
+        {
+            const int maximum = 256;
+            var firstLevel = 0;
+
+            while (Math.Max(width, height) > maximum
+                && firstLevel + 1 < levels.Length)
+            {
+                width = Math.Max(1, width / 2);
+                height = Math.Max(1, height / 2);
+                firstLevel++;
+            }
+
+            if (firstLevel > 0)
+                levels = levels[firstLevel..];
+        }
+
+        return new PreparedTexture(width, height, levels);
     }
 
     private static DecodedPristonImage ReadImage(string path)

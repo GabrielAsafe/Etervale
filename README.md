@@ -166,6 +166,10 @@ Etervale server over TLS; there is no offline mode or separate Android server. T
 [`Android/EtervaleAndroidGame`](Android/EtervaleAndroidGame/EtervaleAndroidGame.csproj), not the older bootstrap project.
 The application ID is `com.etervale.game`.
 
+### Android assets and account portability (experimental)
+
+**The APK is not self-contained.** Authorized raw game assets must be transferred separately to the app-specific `files/assets/` directory on **every** new device. A local host also needs an initialized world database. See [Android installation and account portability](docs/android-account-portability.md) for the procedure, account operations, server registration configuration and low-memory limitations.
+
 The port is under development. Debug builds have been tested on a physical ARM64 Android 12 device with a Mali-G57
 GPU (OPPO CPH2065). Full-trim Release packages build successfully, and their native libraries and APK entries pass 16 KiB alignment
 checks. On-device Release validation, runtime testing on a 16 KiB-page device and distribution signing are still
@@ -487,3 +491,21 @@ Models in the separately supplied assets that require attribution:
   Carl Damy (https://sketchfab.com/Escou), from
   https://sketchfab.com/3d-models/mythcreature-round-4-3d-editor-with-sound-571ef25a0bcd4972bcb941098edc85b4, licensed
   under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/); used unmodified.
+
+
+### Etervale 1.1 — Autonomous Worlds (experimental)
+
+The Android port now includes an embedded game server,
+offline and LAN worlds, TLS-verified remote connections,
+account registration, and native character import/export.
+
+**The APK is not self-contained.** Authorized raw game assets
+must be transferred separately to every new device.
+
+**Low-memory device support remains incomplete.**
+Contributions to memory management, mobile asset optimization
+and rendering performance are welcome.
+
+See [Android installation and account portability](docs/android-account-portability.md)
+for setup, development history, features, validation results
+and remaining limitations.

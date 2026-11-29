@@ -66,10 +66,19 @@ public sealed class GameTcpServer(
         _loginThrottle = new LoginThrottle(_limits.LoginFailuresPerAccount, _limits.LoginFailuresPerIp, _limits.LoginFailureWindowMs);
         control.Attach(() => _clients.Count, _loginThrottle);
         var services = new SessionServices(auth, characters, sessionsApp, sessions, world, worldData, localizedWorldData, logger, _limits, _loginThrottle, npc, itemUse,
-            restart, wingGates, quests, personalShops, parties, trades, contacts, chat, clans, castle, bellatraClans, control);
+            restart, wingGates, quests, personalShops, parties, trades, contacts, chat, clans, castle, bellatraClans, control)
+        {
+            AllowRemoteRegistration = configuration.GetValue("Accounts:AllowRemoteRegistration", false)
+        };
         using var certificate = ServerCertificate.Load(configuration, logger);
         var certificateContext = SslStreamCertificateContext.Create(certificate, additionalCertificates: null);
-        using var listener = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp) { DualMode = true };
+        var bindAddress = configuration["Network:BindAddress"] is { Length: > 0 } configuredBindAddress
+            ? IPAddress.Parse(configuredBindAddress)
+            : IPAddress.IPv6Any;
+
+        using var listener = new Socket(bindAddress.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+        if (bindAddress.AddressFamily == AddressFamily.InterNetworkV6)
+            listener.DualMode = bindAddress.Equals(IPAddress.IPv6Any);
         var port = configuration.GetValue("Network:Port", HostingExtensions.DefaultGamePort);
         if (port is < 0 or > 65535)
         {
@@ -80,7 +89,7 @@ public sealed class GameTcpServer(
 
         try
         {
-            listener.Bind(new IPEndPoint(IPAddress.IPv6Any, port));
+            listener.Bind(new IPEndPoint(bindAddress, port));
             listener.Listen(512);
         }
         catch (Exception ex)
@@ -91,7 +100,7 @@ public sealed class GameTcpServer(
 
         port = ((IPEndPoint)listener.LocalEndPoint!).Port;
         _boundPort.TrySetResult(port);
-        logger.LogInformation("Etervale TLS listening on port {Port}", port);
+        logger.LogInformation("Etervale TLS listening on {Address}:{Port}", bindAddress, port);
         var housekeeping = HousekeepingAsync(stoppingToken);
         try
         {

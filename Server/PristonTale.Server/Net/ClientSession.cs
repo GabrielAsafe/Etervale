@@ -56,6 +56,9 @@ internal sealed record SessionServices(
 {
     // Shared by every connection so a flood from many peers still yields one warning per interval.
     public LogSampler RejectedPackets { get; } = new(5000);
+    public bool AllowRemoteRegistration { get; init; }
+    public LoginThrottle RegistrationThrottle { get; } = new(3, 5, 60_000);
+    public SemaphoreSlim RegistrationGate { get; } = new(1, 1);
 }
 
 // One client connection: ServerHello, Login -> CharacterList + LoginResult, character commands, EnterWorld ->
@@ -72,6 +75,7 @@ internal sealed partial class ClientSession : IMovementVerdictSink
     private readonly byte[] _scratch = new byte[FrameCodec.MaxFrameSize];
     private readonly object _sendGate = new();
     private string? _token;
+    private bool _registrationAttempted;
     private PlayerSession? _session;
     private WorldPlayer? _player;
     private WorldOutbox? _outbox;
@@ -209,6 +213,9 @@ internal sealed partial class ClientSession : IMovementVerdictSink
                     break;
                 case EtervaleOpcodes.Login:
                     await LoginAsync(LoginPacket.Read(memory.Span));
+                    break;
+                case EtervaleOpcodes.RegisterAccount:
+                    await RegisterAccountAsync(LoginPacket.Read(memory.Span));
                     break;
                 case EtervaleOpcodes.CharacterCommand:
                     await ApplyCharacterCommandAsync(CharacterCommandPacket.Read(memory.Span));
@@ -374,6 +381,46 @@ internal sealed partial class ClientSession : IMovementVerdictSink
                 SendEntryFailure(EnterWorldFailure.Rejected);
                 break;
         }
+    }
+
+    private async Task RegisterAccountAsync(LoginPacket request)
+    {
+        if (_registrationAttempted || IsAuthenticated || !_services.AllowRemoteRegistration)
+        {
+            SendLoginResult(LoginFailure.LoginDenied);
+            return;
+        }
+        _registrationAttempted = true;
+        if (request.Protocol < ProtocolVersion.Minimum || request.Protocol > ProtocolVersion.Current)
+        {
+            SendLoginResult(LoginFailure.OutdatedClient);
+            return;
+        }
+        // Serialize registration work (including password hashing), and count every accepted attempt, even success.
+        if (!_services.RegistrationGate.Wait(0))
+        {
+            SendLoginResult(LoginFailure.Busy);
+            return;
+        }
+        try
+        {
+            var throttle = _services.RegistrationThrottle;
+            var address = NetworkLimits.AddressOf(_connection.RemoteEndPoint);
+            var now = Environment.TickCount64;
+            throttle.Prune(now);
+            if (throttle.IsBlocked(address, request.Account, now))
+            {
+                SendLoginResult(LoginFailure.Busy);
+                return;
+            }
+            throttle.RecordFailure(address, request.Account, now);
+            SendLoginResult(await _services.Auth.RegisterAsync(request.Account, request.Password, _connection.Closed));
+        }
+        catch (System.Data.Common.DbException)
+        {
+            SendLoginResult(LoginFailure.LoginDenied);
+        }
+        finally { _services.RegistrationGate.Release(); }
     }
 
     private async Task LoginAsync(LoginPacket request)
