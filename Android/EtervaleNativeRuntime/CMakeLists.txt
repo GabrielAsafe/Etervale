@@ -22,10 +22,15 @@ target_include_directories(mgruntime PRIVATE
     "${ETERVALE_NATIVE_SOURCE}/include"
     "${ETERVALE_NATIVE_SOURCE}/external/stb"
     "${ETERVALE_NATIVE_SOURCE}/external/volk"
-    "${ETERVALE_NATIVE_SOURCE}/external/vma/include"
     "${ETERVALE_NATIVE_SOURCE}/external/vulkan-headers/include"
     "${ETERVALE_NATIVE_SOURCE}/external/sdl2/sdl/include"
     "${ETERVALE_NATIVE_SOURCE}/external/faudio/include")
+
+# VMA is an unmodified vendor header. Keep compiler diagnostics enabled for our own sources.
+target_include_directories(mgruntime SYSTEM PRIVATE "${ETERVALE_NATIVE_SOURCE}/external/vma/include")
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(mgruntime PRIVATE -Werror=switch)
+endif()
 
 # Static SDL2 and FAudio are linked into one Android .so, avoiding
 # accidental Linux/glibc dependencies. Android native libs are supplied by NDK.

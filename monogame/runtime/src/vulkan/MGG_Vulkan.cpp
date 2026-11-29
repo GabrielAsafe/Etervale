@@ -939,6 +939,9 @@ static VkImageCreateFlags ToVkImageCreateFlags(MGTextureType type)
 	{
 	case MGTextureType::Cube:
 		return VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+	case MGTextureType::_2D:
+	case MGTextureType::_3D:
+		return 0;
 	}
 	return 0;
 }
@@ -2365,9 +2368,11 @@ void MGVK_RecreateSwapChain(
 	assert(device != nullptr);
 	assert(nativeWindowHandle != nullptr);
 
+	// Transfers acquire transferMutex before queueMutex. Keep the same order here,
+	// including idle waits and retirement during swapchain recreation.
+	std::lock_guard transferLock(device->transferMutex);
+	std::lock_guard queueLock(device->queueMutex);
 	MGVK_RequireTransferSuccess(vkDeviceWaitIdle(device->device), "vkDeviceWaitIdle");
-
-	std::lock_guard lock(device->queueMutex);
 
 	VkResult res;
 
@@ -2616,12 +2621,14 @@ void MGVK_RecreateSwapChain(
 		create_info.minImageCount = std::min(create_info.minImageCount, surface_capabilities.maxImageCount);
 
 	res = vkCreateSwapchainKHR(device->device, &create_info, nullptr, &device->swapchain);
-	VK_CHECK_RESULT(res);
+	MGVK_RequireTransferSuccess(res, "create swapchain");
 	VK_SET_OBJECT_NAME(device->device, device->swapchain, VK_OBJECT_TYPE_SWAPCHAIN_KHR, "MGG_GraphicsDevice.swapchain");
 
 	uint32_t swapchainCount = 0;
 	res = vkGetSwapchainImagesKHR(device->device, device->swapchain, &swapchainCount, NULL);
-	VK_CHECK_RESULT(res);
+	MGVK_RequireTransferSuccess(res, "count swapchain images");
+	if (swapchainCount == 0)
+		MGVK_RequireTransferSuccess(VK_ERROR_INITIALIZATION_FAILED, "empty swapchain");
 	printf("Swapchain: %u images of %ux%u, present mode %d\n", swapchainCount, extent.width, extent.height, (int)selectedPresentMode);
 
 	// Do we need to change the number of swapchain images?  This can happen for various reasons
@@ -2680,7 +2687,7 @@ void MGVK_RecreateSwapChain(
 
 			VkSemaphoreCreateInfo semaphore_create_info = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
 			res = vkCreateSemaphore(device->device, &semaphore_create_info, NULL, &frame.imageAcquiredSemaphore);
-			VK_CHECK_RESULT(res);
+			MGVK_RequireTransferSuccess(res, "allocate image acquired semaphore");
 			VK_SET_OBJECT_NAME(device->device, frame.imageAcquiredSemaphore, VK_OBJECT_TYPE_SEMAPHORE, "MGVK_Frame.imageAcquiredSemaphore");
 
 			VkFenceCreateInfo fence_create_info = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
@@ -2691,13 +2698,15 @@ void MGVK_RecreateSwapChain(
 
 			auto& swap = device->swapchains[i];
 			res = vkCreateSemaphore(device->device, &semaphore_create_info, NULL, &swap.renderCompleteSemaphore);
-			VK_CHECK_RESULT(res);
+			MGVK_RequireTransferSuccess(res, "allocate render complete semaphore");
 		}
 	}
 
 	std::vector<VkImage> swapchainImages(swapchainCount);
 	res = vkGetSwapchainImagesKHR(device->device, device->swapchain, &swapchainCount, swapchainImages.data());
-	VK_CHECK_RESULT(res);
+	MGVK_RequireTransferSuccess(res, "get swapchain images");
+	if (swapchainCount != device->swapchainCount)
+		MGVK_RequireTransferSuccess(VK_ERROR_INITIALIZATION_FAILED, "swapchain image count changed");
 
 	for (uint32_t i = 0; i < swapchainCount; ++i)
 	{
@@ -2774,8 +2783,15 @@ void MGVK_RecreateSwapChain(
 		vkDestroySemaphore(device->device, frame.imageAcquiredSemaphore, nullptr);
 		VkSemaphoreCreateInfo semaphore_create_info = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
 		res = vkCreateSemaphore(device->device, &semaphore_create_info, NULL, &frame.imageAcquiredSemaphore);
-		VK_CHECK_RESULT(res);
+		MGVK_RequireTransferSuccess(res, "create image acquired semaphore");
 		VK_SET_OBJECT_NAME(device->device, frame.imageAcquiredSemaphore, VK_OBJECT_TYPE_SEMAPHORE, "MGVK_Frame.imageAcquiredSemaphore");
+
+		// An OUT_OF_DATE present may leave a signaled semaphore. The old swapchain
+		// has been retired and the queue is idle; use a fresh semaphore per new image.
+		auto& swap = device->swapchains[i];
+		vkDestroySemaphore(device->device, swap.renderCompleteSemaphore, nullptr);
+		res = vkCreateSemaphore(device->device, &semaphore_create_info, nullptr, &swap.renderCompleteSemaphore);
+		MGVK_RequireTransferSuccess(res, "create render complete semaphore");
 	}
 }
 
@@ -2959,7 +2975,12 @@ void MGVK_TryAcquireSwap(MGG_GraphicsDevice* device, MGVK_Frame& frame)
 	{
 		res = vkAcquireNextImageKHR(device->device, device->swapchain, UINT64_MAX,
 			frame.imageAcquiredSemaphore, VK_NULL_HANDLE, &frame.image_index);
-		VK_CHECK_RESULT(res);
+		// VK_CHECK_RESULT relies on assert, which is compiled out in Android Release.
+		// Never record against an invalid image index after an unsuccessful acquire.
+		if (res != VK_SUBOPTIMAL_KHR)
+			MGVK_RequireTransferSuccess(res, "acquire swapchain image");
+		if (frame.image_index >= device->swapchains.size())
+			MGVK_RequireTransferSuccess(VK_ERROR_INITIALIZATION_FAILED, "invalid acquired swapchain image");
 		frame.acquireWaited = false;
 	}
 
@@ -3621,7 +3642,7 @@ void MGG_GraphicsDevice_Present(MGG_GraphicsDevice* device, mgint currentFrame, 
 	}
 	else
 	{
-		VK_CHECK_RESULT(res);
+		MGVK_RequireTransferSuccess(res, "present swapchain image");
 	}
 
 	// Etervale fork: buffers discarded this frame wait in the pending list until no frame in flight can read them
@@ -3637,7 +3658,10 @@ void MGG_GraphicsDevice_Present(MGG_GraphicsDevice* device, mgint currentFrame, 
 	}
 
 	{
-		std::lock_guard lock(device->queueMutex);
+		// PrepareFrame can retire a texture and take transferMutex. Never acquire
+		// the queue lock ahead of the transfer lock at this boundary.
+		std::lock_guard transferLock(device->transferMutex);
+		std::lock_guard queueLock(device->queueMutex);
 
 		// Increment to the next frame.
 		++device->frame;
@@ -6365,6 +6389,10 @@ void MGG_Buffer_SetData(MGG_GraphicsDevice* device, MGG_Buffer*& buffer, mgint o
 		case MGBufferType::Index:
 			if (device->indexBuffer == last)
 				device->indexBuffer = buffer;
+			break;
+
+		case MGBufferType::Storage:
+			// Device-local storage buffers use MGG_Buffer_SetStorageData, not the mapped discard path.
 			break;
 		}
 	}

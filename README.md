@@ -392,12 +392,25 @@ python3 scripts/android/regression.py --manual-rotation --settle 60 --seconds 45
 ```
 
 It saves `summary.txt`, `report.json` and local logcat output. Use the same scene, orientation, graphics settings and
-settling time for before/after comparisons. `scripts/android/regression_e2e.py` is a legacy Debug-only runner with an
-APK 46 version guard; it is not a general-purpose runner for current packages. Use a version-matched maintained
-runner for automated login, rotation and graphics scenarios. Such runners take test-account credentials from
-`ETERVALE_TEST_USER`, `ETERVALE_TEST_PASS` and `ETERVALE_TEST_CHARACTER`; keep them in a private local environment,
-never in command lines, committed files or published reports. Do not bypass the version guard or enable the
-Debug login request in Release.
+settling time for before/after comparisons. `scripts/android/regression_e2e.py` supports Debug-only automatic login,
+rotation and graphics scenarios with an explicit `--expected-version` matching the installed APK's version code.
+It rejects non-debuggable packages or packages without working `run-as` before sending a request. Set the test
+account through the private environment variables `ETERVALE_TEST_USER`, `ETERVALE_TEST_PASS` and
+`ETERVALE_TEST_CHARACTER`; never put them in command lines, committed files or published reports.
+For example, with version 73 installed and the test environment already set:
+
+```bash
+python3 scripts/android/regression_e2e.py --expected-version 73 --scenario rotation \
+  --scale 100 --sky off --aa Off --settle 60 --seconds 45 --out ./artifacts/android-regression
+python3 scripts/android/regression_e2e.py --expected-version 73 --scenario mobile_graphics \
+  --graphics-orientation any --aa Off --out ./artifacts/android-regression
+```
+
+Do not enable automatic login in Release. Install the locally signed Release package over a compatible Debug
+installation only when the signing certificates match; log in manually, verify the HUD, rotation, graphics settings,
+background/resume, screen lock/unlock, logout and reconnect. Run the same smoke test on a real 16 KiB-page device
+or compatible Vulkan emulator. An ELF/ZIP audit alone is not a runtime test. Distribution signing must use a
+maintainer-controlled keystore and a separate clean installation when the existing signing identity differs.
 
 Startup and performance logs:
 

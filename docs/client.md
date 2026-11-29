@@ -470,7 +470,20 @@ preparation, mobile input and its actions, HUD, HUD-to-scene state and debug key
 copy. These are game-thread byte deltas, not frame-window averages; work outside `GameplayScreen.Update` is not
 included. The line is emitted alongside the existing periodic GPU diagnostics, not on every update.
 
+## Android startup and resource preparation
+
+The Android launcher waits for SDL's configured, valid surface with a bounded timeout instead of sleeping for a
+fixed interval. A process-wide guard prevents overlapping game loops. The classic sky shares immutable runtime
+materials between tinted layers and prepares texture requests in small batches using at most two sky-bootstrap
+CPU decoders; GPU resources are created on the game thread. Live-streaming texture concurrency is unchanged.
+Concurrent asset-cache lookups share one parse per resolved key; a failed parse is removed so later calls may retry.
+The preserved physical sky-view target is reused only for identical packed sun and moon inputs. Cloud updates and
+all graphics-quality settings remain unchanged.
+
 ## HUD and windows
+
+Android hides both the native mouse pointer and the game-drawn cursor, and skips loading cursor textures.
+Touch picking, target cycling, joystick controls and desktop cursor rendering are unchanged.
 
 On Android the original central HUD art, gauges, clock, skill sockets and potion belt are drawn without the classic side
 menu. The central block can be moved as a unit in the mobile HUD editor. While editing, a 16-unit logical grid is shown;

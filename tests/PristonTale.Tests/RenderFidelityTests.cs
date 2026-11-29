@@ -7,6 +7,9 @@ internal static class RenderFidelityTests
 {
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("apk72: concurrent asset cache publishes one parse and retries a failed parse", ConcurrentAssetCacheAsync);
+        yield return ("apk72: sky-view cache depends only on packed light inputs", SkyViewCacheAsync);
+        yield return ("apk72: ordinary BMP decode leaves source bytes untouched", BitmapSourceAsync);
         yield return ("apk71: even mip footprints match the original clamped arithmetic", MipFootprintsAsync);
         yield return ("apk69: shipped XNB readers have explicit factories", XnbReadersAsync);
         yield return ("mip chains reach 1x1 for every texture and average colour in linear light", MipChainLinearAsync);
@@ -49,6 +52,62 @@ internal static class RenderFidelityTests
             }
         }
 
+        return Task.CompletedTask;
+    }
+
+    private static async Task ConcurrentAssetCacheAsync()
+    {
+        var entries = new System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<object>>();
+        var count = 0;
+        var expected = new object();
+        var tasks = Enumerable.Range(0, 16).Select(_ => Task.Run(() =>
+            PristonTale.Engine3D.Formats.PristonAssetCache.GetOrParse(entries, "model", "original", path =>
+            {
+                Assert.True(path == "original", "source path changed");
+                Interlocked.Increment(ref count);
+                Thread.Sleep(15);
+                return expected;
+            }))).ToArray();
+        var values = await Task.WhenAll(tasks);
+        Assert.True(count == 1 && values.All(value => ReferenceEquals(value, expected)), "duplicate parse");
+        try
+        {
+            PristonTale.Engine3D.Formats.PristonAssetCache.GetOrParse<object>(entries, "bad", "bad", _ => throw new InvalidDataException());
+            throw new InvalidOperationException("parse failure ignored");
+        }
+        catch (InvalidDataException)
+        {
+        }
+        Assert.True(ReferenceEquals(expected, PristonTale.Engine3D.Formats.PristonAssetCache.GetOrParse(entries, "bad", "bad", _ => expected)), "failed parse cached");
+    }
+
+    private static Task SkyViewCacheAsync()
+    {
+        var input = new PristonTale.Engine3D.Rendering.Atmosphere.PristonSkyInputs
+        { TowardSun = Vector3.UnitY, SunLight = 1, TowardMoon = Vector3.UnitZ, MoonLight = 2 };
+        var key = PristonTale.Engine3D.Rendering.Atmosphere.PristonPhysicalSky.SkyViewKey(input);
+        Assert.True(key == PristonTale.Engine3D.Rendering.Atmosphere.PristonPhysicalSky.SkyViewKey(input with { Seconds = 5, CloudOffset = Vector2.One }), "unrelated sky inputs changed key");
+        Assert.True(key != PristonTale.Engine3D.Rendering.Atmosphere.PristonPhysicalSky.SkyViewKey(input with { SunLight = 3 }), "sun radiance missing");
+        Assert.True(key != PristonTale.Engine3D.Rendering.Atmosphere.PristonPhysicalSky.SkyViewKey(input with { TowardMoon = Vector3.UnitX }), "moon direction missing");
+        return Task.CompletedTask;
+    }
+
+    private static Task BitmapSourceAsync()
+    {
+        var bytes = new byte[58];
+        bytes[0] = (byte)'B'; bytes[1] = (byte)'M';
+        BitConverter.GetBytes(58).CopyTo(bytes, 2);
+        BitConverter.GetBytes(54).CopyTo(bytes, 10);
+        BitConverter.GetBytes(40).CopyTo(bytes, 14);
+        BitConverter.GetBytes(1).CopyTo(bytes, 18);
+        BitConverter.GetBytes(1).CopyTo(bytes, 22);
+        BitConverter.GetBytes((ushort)1).CopyTo(bytes, 26);
+        BitConverter.GetBytes((ushort)24).CopyTo(bytes, 28);
+        bytes[54] = 12; bytes[55] = 34; bytes[56] = 56;
+        var original = bytes.ToArray();
+        var image = PristonImageDecoder.Decode(bytes, ".bmp");
+        Assert.True(image.IsValid && image.Pixels[0] == new Color(56, 34, 12, 255), "BMP pixels changed");
+        Assert.True(bytes.SequenceEqual(original), "decoder modified source bytes");
         return Task.CompletedTask;
     }
 

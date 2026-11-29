@@ -14,6 +14,29 @@ namespace EtervaleAndroidGame;
     ScreenOrientation = ScreenOrientation.Unspecified)]
 public sealed class MainActivity : Activity
 {
+    private static int _gameRunning;
+
+    private async Task WaitForSurfaceAsync()
+    {
+        using var activityClass = Java.Lang.Class.ForName("org.libsdl.app.EtervaleSDLActivity")
+            ?? throw new InvalidOperationException("SDL activity class is unavailable.");
+        using var method = activityClass.GetMethod("surfaceReady", Array.Empty<Java.Lang.Class>())
+            ?? throw new InvalidOperationException("SDL readiness method is unavailable.");
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        while (!IsFinishing && !IsDestroyed && System.Diagnostics.Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(15))
+        {
+            using var result = method.Invoke(null, Array.Empty<Java.Lang.Object>());
+            if (result is Java.Lang.Boolean ready && ready.BooleanValue())
+            {
+                return;
+            }
+
+            await Task.Delay(25);
+        }
+
+        throw new InvalidOperationException("SDL surface did not become ready.");
+    }
+
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         MobileDiagnosticTrace.Start(static (tag, message) => Android.Util.Log.Info(tag, message));
@@ -33,7 +56,7 @@ public sealed class MainActivity : Activity
         };
         var status = new TextView(this)
         {
-            Text = "Cliente 3D gerido integrado. Ainda falta portar o runtime nativo SDL2/Vulkan para Android.",
+            Text = "A preparar o cliente 3D Vulkan...",
             TextSize = 16
         };
         var start = new Button(this) { Text = "Tentar arrancar o jogo" };
@@ -54,6 +77,12 @@ public sealed class MainActivity : Activity
         start.Click += async (_, _) =>
         {
             start.Enabled = false;
+            if (Interlocked.CompareExchange(ref _gameRunning, 1, 0) != 0)
+            {
+                status.Text = "O cliente 3D já está em execução.";
+                return;
+            }
+
             MobileDiagnosticTrace.Mark("auto_start_clicked");
             status.Text = "A iniciar Game1 (Etervale 3D)...";
             try
@@ -77,8 +106,8 @@ public sealed class MainActivity : Activity
                 intent.SetClassName(PackageName!, "org.libsdl.app.EtervaleSDLActivity");
                 StartActivity(intent);
                 MobileDiagnosticTrace.Mark("sdl_activity_start_returned");
-                await Task.Delay(1200); // primeira prova; substituir por sinal de surface-ready
-                MobileDiagnosticTrace.Mark("sdl_fixed_delay_finished");
+                await WaitForSurfaceAsync();
+                MobileDiagnosticTrace.Mark("sdl_surface_ready");
                 await Task.Run(() =>
                 {
                     MobileDiagnosticTrace.Mark("game_constructor_begin");
@@ -97,6 +126,7 @@ public sealed class MainActivity : Activity
             }
             finally
             {
+                Interlocked.Exchange(ref _gameRunning, 0);
                 start.Enabled = true;
             }
         };

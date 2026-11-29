@@ -62,7 +62,7 @@ public class Game1 : Game
         Window.AllowUserResizing = !OperatingSystem.IsAndroid();
         Window.Title = "Etervale";
         Content.RootDirectory = "Content";
-        IsMouseVisible = true;
+        IsMouseVisible = !OperatingSystem.IsAndroid();
     }
 
     protected override void LoadContent()
@@ -80,7 +80,7 @@ public class Game1 : Game
 #endif
         MobileDiagnosticTrace.Mark("game_load_content_finished");
         // SDL/desktop cursor scaling can blur the original 32x32 TGA; the client draws it with PointClamp.
-        IsMouseVisible = !Client.HasGameCursor;
+        IsMouseVisible = !OperatingSystem.IsAndroid() && !Client.HasGameCursor;
         Window.TextInput += (_, args) => Client.TypeCharacter(args.Character);
         ConsoleClientLog.Instance.Info($"[Presentation] GPU={GraphicsDevice.Adapter.DeviceName}; variable timestep; VSync={_presentation.VerticalSync}; maxFps={_presentation.Requested.MaxFps} (0=unlimited).");
     }
@@ -232,7 +232,7 @@ public class Game1 : Game
 
     protected override void UnloadContent()
     {
-        IsMouseVisible = true;
+        IsMouseVisible = !OperatingSystem.IsAndroid();
         _client?.Dispose();
         base.UnloadContent();
     }

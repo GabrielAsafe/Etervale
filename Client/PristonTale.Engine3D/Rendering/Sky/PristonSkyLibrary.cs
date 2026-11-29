@@ -22,7 +22,7 @@ public sealed class PristonSkyLibrary : IDisposable
 
     private PristonSkyLibrary(GraphicsDevice device, IClientLog log)
     {
-        _textures = new PristonTextureLoader(device, log, displayReferred: true);
+        _textures = new PristonTextureLoader(device, log, displayReferred: true, skyBootstrap: true);
         _textures.Initialize();
     }
 
@@ -64,6 +64,7 @@ public sealed class PristonSkyLibrary : IDisposable
         var materials = new PristonMaterialRuntimeFactory(_textures);
         var models = new Dictionary<string, PristonModel>(StringComparer.Ordinal);
         var cache = new Dictionary<(string Path, Color Color), PreparedLayer>();
+        var materialCache = new Dictionary<(string Path, int Index, bool Corrected), PristonMaterialRuntime>();
         var caps = new Dictionary<PreparedLayer, RenderBatch[]>();
         var textures = new HashSet<Texture2D>();
         foreach (var profile in manifest)
@@ -98,41 +99,65 @@ public sealed class PristonSkyLibrary : IDisposable
                     groupTicks += Stopwatch.GetTimestamp() - groupsStart;
                     var modelBatches = new List<RenderBatch>();
                     var opaque = new List<(PristonMaterialRuntime Material, List<PristonCornerVertex> Vertices)>();
-                    foreach (var (materialIndex, vertices) in groups)
+                    // The authored material is independent of layer tint (which is in the vertices).
+                    // Work in small batches so CPU texture preparation never retains the whole sky library.
+                    var directory = Path.GetDirectoryName(path);
+                    foreach (var batchGroups in groups.Chunk(2))
                     {
-                        if ((uint)materialIndex >= (uint)model.Materials.Count)
+                        var pending = new List<Task>(batchGroups.Length);
+                        if (OperatingSystem.IsAndroid())
                         {
-                            throw new InvalidDataException($"Invalid sky material {materialIndex} in {path}.");
+                            var prepareStart = Stopwatch.GetTimestamp();
+                            foreach (var (index, _) in batchGroups)
+                            {
+                                if ((uint)index >= (uint)model.Materials.Count)
+                                {
+                                    throw new InvalidDataException($"Invalid sky material {index} in {path}.");
+                                }
+
+                                var (authored, corrected) = SkyMaterial(model.Materials[index], relative);
+                                if (!materialCache.ContainsKey((path, index, corrected)))
+                                {
+                                    pending.Add(_textures.PrepareTexturesAsync(directory, [authored]));
+                                }
+                            }
+                            Task.WhenAll(pending).GetAwaiter().GetResult();
+                            materialTicks += Stopwatch.GetTimestamp() - prepareStart;
                         }
 
-                        // The sky dome tints each layer with its RGBA through the vertex colour. Self-illumination would discard
-                        // that tint (it forces white diffuse), so sky layers are lit by the sky frame's unit ambient.
-                        var authored = model.Materials[materialIndex] with { SelfIllum = 0f, TwoSided = true };
-                        if (relative.Equals("Effect/Sky/losttemple/day/space.smd", StringComparison.OrdinalIgnoreCase)
-                            && authored.TextureName.Equals("space.bmp", StringComparison.OrdinalIgnoreCase))
+                        foreach (var (materialIndex, vertices) in batchGroups)
                         {
-                            authored = authored with { TextureName = "dayspace02.BMP" };
-                        }
+                            if ((uint)materialIndex >= (uint)model.Materials.Count)
+                            {
+                                throw new InvalidDataException($"Invalid sky material {materialIndex} in {path}.");
+                            }
 
-                        var materialStart = Stopwatch.GetTimestamp();
-                        var material = materials.Create(Path.GetDirectoryName(path), authored, softAlpha: true);
-                        materialTicks += Stopwatch.GetTimestamp() - materialStart;
-                        var meshStart = Stopwatch.GetTimestamp();
-                        modelBatches.Add(new RenderBatch([], [], Upload(builder, vertices), material));
-                        meshTicks += Stopwatch.GetTimestamp() - meshStart;
-                        if (PristonBlendType.Covers(material.BlendType))
-                        {
-                            opaque.Add((material, vertices));
-                        }
+                            var (authored, corrected) = SkyMaterial(model.Materials[materialIndex], relative);
+                            var materialStart = Stopwatch.GetTimestamp();
+                            var materialKey = (path, materialIndex, corrected);
+                            if (!materialCache.TryGetValue(materialKey, out var material))
+                            {
+                                material = materials.Create(directory, authored, softAlpha: true);
+                                materialCache.Add(materialKey, material);
+                            }
+                            materialTicks += Stopwatch.GetTimestamp() - materialStart;
+                            var meshStart = Stopwatch.GetTimestamp();
+                            modelBatches.Add(new RenderBatch([], [], Upload(builder, vertices), material));
+                            meshTicks += Stopwatch.GetTimestamp() - meshStart;
+                            if (PristonBlendType.Covers(material.BlendType))
+                            {
+                                opaque.Add((material, vertices));
+                            }
 
-                        foreach (var texture in material.Textures)
-                        {
-                            textures.Add(texture);
-                        }
+                            foreach (var texture in material.Textures)
+                            {
+                                textures.Add(texture);
+                            }
 
-                        foreach (var stage in material.Layers)
-                        {
-                            textures.Add(stage.Texture);
+                            foreach (var stage in material.Layers)
+                            {
+                                textures.Add(stage.Texture);
+                            }
                         }
                     }
 
@@ -179,6 +204,14 @@ public sealed class PristonSkyLibrary : IDisposable
             MobileDiagnosticTrace.WritePerformance(FormattableString.Invariant(
                 $"Sky bootstrap split ms | models={modelTicks * ms:F1} groups={groupTicks * ms:F1} materials={materialTicks * ms:F1} meshes={meshTicks * ms:F1}"));
         }
+    }
+
+    internal static (PristonMaterial Material, bool Corrected) SkyMaterial(PristonMaterial source, string relative)
+    {
+        var authored = source with { SelfIllum = 0f, TwoSided = true };
+        var corrected = relative.Equals("Effect/Sky/losttemple/day/space.smd", StringComparison.OrdinalIgnoreCase)
+            && authored.TextureName.Equals("space.bmp", StringComparison.OrdinalIgnoreCase);
+        return (corrected ? authored with { TextureName = "dayspace02.BMP" } : authored, corrected);
     }
 
     internal ReadOnlySpan<RenderBatch> GetBatches(int profile)

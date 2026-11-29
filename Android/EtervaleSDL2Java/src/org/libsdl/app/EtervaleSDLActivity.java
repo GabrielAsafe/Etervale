@@ -86,7 +86,7 @@ public class EtervaleSDLActivity extends SDLActivity {
     }
 
     public static boolean surfaceReady() {
-        return mSurface != null && mSurface.getHolder() != null
+        return mSurface != null && mSurface.mIsSurfaceReady && mSurface.getHolder() != null
             && mSurface.getHolder().getSurface() != null
             && mSurface.getHolder().getSurface().isValid();
     }

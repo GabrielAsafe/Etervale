@@ -2,3 +2,5 @@
 # the working tree too, so a clone made on Windows still runs them on Linux and macOS.
 * text=auto
 *.sh text eol=lf
+# Generated upstream diff: preserve literal context whitespace; actual sources are still checked.
+monogame/runtime/monogame-v3.8.6.patch -whitespace

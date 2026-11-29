@@ -23,7 +23,7 @@ def parse(line):
     if not m:
         return None
     a = m.groups()
-    return dict(fps=int(a[0]), cap=a[1], vsync=a[2], frame_ms=float(a[3].replace(',', '.')), work_ms=float(a[4].replace(',', '.')), present_ms=float(a[5].replace(',', '.')), pacing_ms=float(a[6].replace(',', '.')), width=int(a[7]), height=int(a[8]), position=[int(a[9]), int(a[10])], lights=int(a[11]), draws=int(a[12]), triangles=int(a[13]), scene=[int(a[14]), int(a[15])], aa=a[16], msaa=int(a[17]), shadows="Shadows ON" if "Shadows ON" in line else "Shadows OFF" if "Shadows OFF" in line else "unknown", graphics=line.split(" | quality=",1)[-1].split(" | finalizersQueued=",1)[0])
+    return dict(fps=int(a[0]), cap=a[1], vsync=a[2], frame_ms=float(a[3].replace(',', '.')), work_ms=float(a[4].replace(',', '.')), present_ms=float(a[5].replace(',', '.')), pacing_ms=float(a[6].replace(',', '.')), width=int(a[7]), height=int(a[8]), position=[int(a[9]), int(a[10])], lights=int(a[11]), draws=int(a[12]), triangles=int(a[13]), scene=[int(a[14]), int(a[15])], aa=a[16], msaa=int(a[17]), shadows="Shadows ON" if "Shadows ON" in line else "Shadows OFF" if "Shadows OFF" in line else "unknown", graphics=line.split(" | quality=",1)[-1].split(" | finalizersQueued=",1)[0].split(" | allocBytes/frame",1)[0].split(" | gcCollectionsTotal",1)[0])
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)

@@ -77,6 +77,10 @@ public sealed class PristonPhysicalSky : IDisposable
     private RenderTarget2D _cloudsHistory;
     private RenderTarget2D _cloudsUpdate;
     private bool _tablesBuilt;
+    private (Vector4 Sun, Vector4 Moon)? _skyViewKey;
+
+    internal static (Vector4 Sun, Vector4 Moon) SkyViewKey(in PristonSkyInputs inputs) =>
+        (new Vector4(inputs.TowardSun, inputs.SunLight), new Vector4(inputs.TowardMoon, inputs.MoonLight));
     private Vector2 _lastCloudOffset;
     private float _overcast;
     private bool _cloudsValid;
@@ -96,6 +100,14 @@ public sealed class PristonPhysicalSky : IDisposable
         var started = Stopwatch.GetTimestamp();
         _noise.SetData(PristonCloudNoise.GetDefault());
         (log ?? ConsoleClientLog.Instance).Info($"[Sky] Cloud noise wait and upload: {Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1} ms.");
+        _device.DeviceReset += OnDeviceReset;
+    }
+
+    private void OnDeviceReset(object sender, EventArgs args)
+    {
+        _tablesBuilt = false;
+        _skyViewKey = null;
+        _cloudsValid = false;
     }
 
     // The clouds' transmittance toward the sun over CloudShadowExtent km around the camera, and how surfaces read it
@@ -123,7 +135,14 @@ public sealed class PristonPhysicalSky : IDisposable
 
         Set("TransmittanceLut", _transmittance);
         Set("MultipleLut", _multiple);
-        Pass(_skyView, "SkyView");
+        // The preserved SkyView target depends only on these lights and the immutable atmosphere tables.
+        // Exact comparison avoids changing lighting, exposure or day/night transitions.
+        var key = SkyViewKey(inputs);
+        if (_skyViewKey != key)
+        {
+            Pass(_skyView, "SkyView");
+            _skyViewKey = key;
+        }
         Set("SkyViewLut", _skyView);
         Set("CloudNoise", _noise);
 
@@ -240,6 +259,7 @@ public sealed class PristonPhysicalSky : IDisposable
 
     public void Dispose()
     {
+        _device.DeviceReset -= OnDeviceReset;
         _effect.Dispose();
         _transmittance.Dispose();
         _multiple.Dispose();

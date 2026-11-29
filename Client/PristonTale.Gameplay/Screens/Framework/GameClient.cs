@@ -143,10 +143,8 @@ public sealed class GameClient : IDisposable
         if (overlapHud)
         {
             _uiAtlas.CompleteBootstrap();
-            MobileDiagnosticTrace.Mark("hud_cursor_begin");
-            _cursor = HudCursor.Load(_graphicsDevice, _assetRoot, ConsoleClientLog.Instance);
-            H700Mark("depois HUD e cursor");
-            MobileDiagnosticTrace.Mark("hud_cursor_loaded");
+            // Touch uses the same input state but does not need desktop cursor art.
+            MobileDiagnosticTrace.Mark("hud_cursor_skipped");
         }
         H700Mark("antes de VFX");
         if (System.Environment.GetEnvironmentVariable("ETERVALE_H700_SKIP_VFX") == "1")
@@ -258,8 +256,11 @@ public sealed class GameClient : IDisposable
             _screen?.Draw();
             _displayConfirmation?.Draw();
             DrawDiagnostics();
-            // Draw after every dialog and overlay, using the source cursor pixels rather than an SDL cursor.
-            _cursor?.Draw(_spriteBatch, Mouse.GetState().Position, _screen?.Cursor ?? HudCursorKind.Default);
+            // Desktop draws the source cursor after every dialog and overlay; Android has no visible pointer.
+            if (!OperatingSystem.IsAndroid())
+            {
+                _cursor?.Draw(_spriteBatch, Mouse.GetState().Position, _screen?.Cursor ?? HudCursorKind.Default);
+            }
             return;
         }
 
