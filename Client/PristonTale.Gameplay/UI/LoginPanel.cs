@@ -1,3 +1,4 @@
+#nullable enable
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
@@ -92,11 +93,15 @@ public sealed class LoginPanel
         return intent;
     }
 
+    // ETERVALE_ANDROID_V5: null em desktop/H700; Android liga SDL_StartTextInput.
+    public static Action<bool>? AndroidKeyboardRequested { get; set; }
+
     private void SetFocus(FocusTarget focus)
     {
         _focus = focus;
         Account.Focused = focus == FocusTarget.Account;
         Password.Focused = focus == FocusTarget.Password;
+        AndroidKeyboardRequested?.Invoke(focus == FocusTarget.Account || focus == FocusTarget.Password);
     }
 
     public void Draw(Viewport viewport)
@@ -104,7 +109,14 @@ public sealed class LoginPanel
         var layout = LoginLayout.Create(viewport.Width, viewport.Height);
         var tint = InputEnabled ? Color.White : new Color(155, 155, 155);
         _canvas.Begin(layout.Scale);
-        _canvas.Image("LoginPanel", layout.Panel);
+        if (layout.Compact)
+        {
+            _canvas.Frame(layout.Panel, "Inset", 12);
+        }
+        else
+        {
+            _canvas.Image("LoginPanel", layout.Panel);
+        }
         _canvas.Text("ETERVALE", layout.Title, pixels: 30f, centered: true);
         _canvas.Text(ClientText.Get("Login.Subtitle"), layout.Subtitle, HudCanvas.Muted, 17f, centered: true);
         DrawField(ClientText.Get("Login.Account"), Account, layout.Account, tint);

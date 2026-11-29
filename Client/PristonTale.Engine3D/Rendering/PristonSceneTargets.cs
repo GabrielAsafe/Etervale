@@ -17,7 +17,8 @@ namespace PristonTale.Engine3D.Rendering;
 // The caller's render targets and viewport are captured when the scene begins and restored when it is composed, so the
 // scene can be drawn into the back buffer or any 8-bit target. The sky dome is composed display-referred in its own
 // target (its layers are authored for sRGB blending, so its values are sRGB codes; half floats keep the slow gradients
-// of the realistic sky's clouds from banding) and decoded behind the scene (Shaders/Passes/SkyComposite.fx), which also
+// of the realistic sky's clouds from banding; Android field domes use RGBA8) and decoded behind the scene
+// (Shaders/Passes/SkyComposite.fx), which also
 // fills the temporal targets.
 internal sealed class PristonSceneTargets : IDisposable
 {
@@ -32,8 +33,12 @@ internal sealed class PristonSceneTargets : IDisposable
     private readonly EffectParameter _skyExposure;
     private readonly EffectParameter _skySourceRect;
     private readonly EffectParameter _backgroundRadiance;
+    // ETERVALE_H700_LOW_FX_MARKER
+    private readonly bool _h700LowFx;
+    private readonly ContentManager _h700Content;
+    private readonly IClientLog _h700Log;
     private readonly PristonPostProcessor _post;
-    private readonly PristonTemporalAntiAliasing _temporal;
+    private PristonTemporalAntiAliasing _temporal;
     private readonly PristonBoundTargets _callerTargets = new();
     private readonly RenderTargetBinding[] _temporalBinding = new RenderTargetBinding[2];
     private readonly RenderTargetBinding[] _prepassBinding = new RenderTargetBinding[3];
@@ -43,6 +48,7 @@ internal sealed class PristonSceneTargets : IDisposable
     // Bind as a delegate made once, for the passes that rebind the scene after their own targets.
     public Action BindAction { get; }
     private Viewport _callerViewport;
+    private Viewport _sceneViewport;
     private RenderTarget2D _color;
     private RenderTarget2D _motion;
     private RenderTarget2D _linearDepth;
@@ -52,9 +58,25 @@ internal sealed class PristonSceneTargets : IDisposable
 
     public PristonSceneTargets(GraphicsDevice device, ContentManager content, IClientLog log)
     {
+        // ETERVALE_H700_TRACE_SCENE_MARKER
+        void TraceH700Scene(string stage)
+        {
+            if (System.Environment.GetEnvironmentVariable("ETERVALE_H700_TRACE_SCENE") != "1")
+                return;
+            using var proc = System.Diagnostics.Process.GetCurrentProcess();
+            var rss = proc.WorkingSet64 / 1048576;
+            var heap = System.GC.GetTotalMemory(false) / 1048576;
+            System.Console.WriteLine($"[H700 SCENE] {stage}; RSS={rss} MiB; heap={heap} MiB");
+        }
+        TraceH700Scene("inicio");
         _device = device;
+        _h700Content = content;
+        _h700Log = log;
+        _h700LowFx = System.Environment.GetEnvironmentVariable("ETERVALE_H700_LOW_FX") == "1";
         _triangle = new PristonFullscreenTriangle(device);
+        TraceH700Scene("01 fullscreen triangle");
         _skyComposite = PristonShaderLibrary.LoadRequired(content, SkyCompositeAsset, log);
+        TraceH700Scene("02 SkyComposite FX");
         _skyTechnique = _skyComposite.Techniques["SkyComposite"];
         _backgroundTechnique = _skyComposite.Techniques["Background"];
         _skyColor = _skyComposite.Parameters["SkyColor"];
@@ -62,8 +84,13 @@ internal sealed class PristonSceneTargets : IDisposable
         _skySourceRect = _skyComposite.Parameters["SkySourceRect"];
         _backgroundRadiance = _skyComposite.Parameters["BackgroundRadiance"];
         _post = new PristonPostProcessor(device, content, log, _triangle);
-        _temporal = new PristonTemporalAntiAliasing(device, _triangle,
-            PristonShaderLibrary.LoadRequired(content, PristonTemporalAntiAliasing.Asset, log));
+        TraceH700Scene("03 postprocessor completo");
+        if (!_h700LowFx && !OperatingSystem.IsAndroid())
+            _temporal = new PristonTemporalAntiAliasing(device, _triangle,
+                PristonShaderLibrary.LoadRequired(content, PristonTemporalAntiAliasing.Asset, log));
+        else
+            _h700Log.Info("[Rendering] Defer TemporalAA until first use.");
+        TraceH700Scene("04 temporal AA FX");
         _bindCaller = BindCaller;
         BindAction = Bind;
     }
@@ -93,7 +120,7 @@ internal sealed class PristonSceneTargets : IDisposable
     public Texture2D Normals => _normals;
 
     // Binds the scene target in place of the caller's, at the caller's target size and viewport.
-    public void Begin(int multiSampleCount, bool temporal, bool prepass = false)
+    public void Begin(int multiSampleCount, bool temporal, bool prepass = false, int sceneScalePercent = 100)
     {
         _callerTargets.Save(_device);
         _callerViewport = _device.Viewport;
@@ -112,19 +139,46 @@ internal sealed class PristonSceneTargets : IDisposable
         }
 
         var samples = temporal || prepass ? 0 : multiSampleCount;
-        EnsureTargets(Math.Max(width, 1), Math.Max(height, 1), samples, temporal, prepass && samples == 0);
+        if (temporal && _temporal is null)
+        {
+            _h700Log.Info("[Rendering] Load TemporalAA on first use.");
+            _temporal = new PristonTemporalAntiAliasing(_device, _triangle,
+                PristonShaderLibrary.LoadRequired(_h700Content, PristonTemporalAntiAliasing.Asset, _h700Log));
+        }
+        // Only full back-buffer scenes scale. Off-screen previews and subviewports retain their original geometry.
+        var scene = ScaleScene(_callerViewport, width, height, _callerTargets.First is null ? sceneScalePercent : 100);
+        _sceneViewport = scene.Viewport;
+        EnsureTargets(Math.Max(scene.Width, 1), Math.Max(scene.Height, 1), samples, temporal, prepass && samples == 0);
         _device.SetRenderTarget(_color);
-        _device.Viewport = _callerViewport;
+        _device.Viewport = _sceneViewport;
         Active = true;
     }
 
-    public Viewport Viewport => _callerViewport;
+    internal static (Viewport Viewport, int Width, int Height) ScaleScene(Viewport caller, int width, int height, int percent)
+    {
+        if (percent >= 100 || percent <= 0 || width <= 0 || height <= 0
+            || caller.X != 0 || caller.Y != 0 || caller.Width != width || caller.Height != height)
+        {
+            return (caller, width, height);
+        }
+
+        var scaledWidth = Math.Max(1, (int)((long)width * percent / 100));
+        var scaledHeight = Math.Max(1, (int)((long)height * percent / 100));
+        var viewport = new Viewport(0, 0, scaledWidth, scaledHeight)
+        {
+            MinDepth = caller.MinDepth,
+            MaxDepth = caller.MaxDepth
+        };
+        return (viewport, scaledWidth, scaledHeight);
+    }
+
+    public Viewport Viewport => _sceneViewport;
 
     // Binds the colour target alone (blended passes, effects) after an off-screen pass inside the frame.
     public void Bind()
     {
         _device.SetRenderTarget(_color);
-        _device.Viewport = _callerViewport;
+        _device.Viewport = _sceneViewport;
     }
 
     // Binds colour, motion and depth for the opaque passes; the colour alone without temporal targets.
@@ -137,7 +191,7 @@ internal sealed class PristonSceneTargets : IDisposable
         }
 
         _device.SetRenderTargets(_temporalBinding);
-        _device.Viewport = _callerViewport;
+        _device.Viewport = _sceneViewport;
     }
 
     // Binds the pre-pass targets: the colour (its depth buffer; the pre-pass masks its colour writes), linear depth,
@@ -147,31 +201,41 @@ internal sealed class PristonSceneTargets : IDisposable
         _device.SetRenderTarget(_linearDepth);
         _device.Clear(ClearOptions.Target, new Vector4(SkyDepth), 1f, 0);
         _device.SetRenderTargets(_motion is null ? _prepassBinding : _prepassTemporalBinding);
-        _device.Viewport = _callerViewport;
+        _device.Viewport = _sceneViewport;
     }
 
     internal const float SkyDepth = 65000f;
 
+    internal static SurfaceFormat SkyTargetFormat(bool android, bool fieldSky, bool physicalSky) =>
+        android && fieldSky && !physicalSky ? SurfaceFormat.Color : SurfaceFormat.HalfVector4;
+
     // Binds the sky target, cleared to the sRGB colour behind the dome, for the dome's layers.
-    public void BeginSky(Color background)
+    public void BeginSky(Color background, SurfaceFormat format, PristonFrameProfiler profiler = null)
     {
-        if (_sky is null || _sky.Width != _color.Width || _sky.Height != _color.Height)
+        if (_sky is null || _sky.Width != _color.Width || _sky.Height != _color.Height || _sky.Format != format)
         {
             _sky?.Dispose();
-            _sky = new RenderTarget2D(_device, _color.Width, _color.Height, false, SurfaceFormat.HalfVector4, DepthFormat.None, 0,
+            _sky = new RenderTarget2D(_device, _color.Width, _color.Height, false, format, DepthFormat.None, 0,
                 RenderTargetUsage.PreserveContents);
         }
 
         _device.SetRenderTarget(_sky);
-        _device.Viewport = _callerViewport;
+        _device.Viewport = _sceneViewport;
+        profiler?.Begin(RenderSection.SkyTarget);
         _device.Clear(background);
     }
 
     // Starts the scene: clears depth (PristonDepth) and fills every scene target with the sky dome composed by BeginSky
     // (sky true) or a flat radiance, behind everything.
-    public void Fill(bool sky, float displayScale, Vector3 backgroundRadiance)
+    public void Fill(bool sky, float displayScale, Vector3 backgroundRadiance, PristonFrameProfiler profiler = null)
     {
         BindTemporal();
+        // The existing target switch resolves the off-screen sky before the HDR scene starts.
+        if (sky)
+        {
+            profiler?.End(RenderSection.SkyTarget);
+        }
+        profiler?.Begin(RenderSection.HdrToDisplay);
         _device.Clear(ClearOptions.DepthBuffer, Vector4.Zero, PristonDepth.Clear, 0);
         _device.BlendState = BlendState.Opaque;
         _skyComposite.CurrentTechnique = sky ? _skyTechnique : _backgroundTechnique;
@@ -187,10 +251,10 @@ internal sealed class PristonSceneTargets : IDisposable
     }
 
     private Vector4 SourceRect(Texture2D texture) => new(
-        (float)_callerViewport.X / texture.Width,
-        (float)_callerViewport.Y / texture.Height,
-        (float)_callerViewport.Width / texture.Width,
-        (float)_callerViewport.Height / texture.Height);
+        (float)_sceneViewport.X / texture.Width,
+        (float)_sceneViewport.Y / texture.Height,
+        (float)_sceneViewport.Width / texture.Width,
+        (float)_sceneViewport.Height / texture.Height);
 
     // Resolves the scene (temporal resolve when on), runs the post chain and writes the display image into the caller's
     // targets over the caller's viewport.
@@ -214,7 +278,7 @@ internal sealed class PristonSceneTargets : IDisposable
         _post.Process(scene, frame with { SourceRect = SourceRect(_color), Viewport = _callerViewport }, _bindCaller);
     }
 
-    public void InvalidateHistory() => _temporal.Invalidate();
+    public void InvalidateHistory() => _temporal?.Invalidate();
 
     private void BindCaller()
     {
@@ -284,7 +348,7 @@ internal sealed class PristonSceneTargets : IDisposable
         _normals?.Dispose();
         _sky?.Dispose();
         _post.Dispose();
-        _temporal.Dispose();
+        _temporal?.Dispose();
         _triangle.Dispose();
         _skyComposite.Dispose();
     }

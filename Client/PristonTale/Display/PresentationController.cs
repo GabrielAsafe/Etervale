@@ -1,3 +1,5 @@
+#nullable enable
+using System.Diagnostics.CodeAnalysis;
 using System;
 using System.Diagnostics;
 using System.Threading;
@@ -22,7 +24,8 @@ internal sealed class PresentationController
     private readonly GraphicsDeviceManager _graphics;
     private readonly GameWindow _window;
     private readonly FramePacer _pacer = new();
-    private ClientSettings _applied;
+    private ClientSettings? _applied;
+    private ClientSettings Applied => _applied ?? throw new InvalidOperationException("Display settings are not applied.");
     private ClientSettings _accepted;
     private long _confirmationDeadline;
     // The last position of the window while windowed and not maximized: the one it is restored to.
@@ -49,8 +52,12 @@ internal sealed class PresentationController
         if (requested != _applied && !_shared.AwaitingConfirmation)
         {
             requested = requested.Validate(ConsoleClientLog.Instance);
+            if (OperatingSystem.IsAndroid() && !RegressionOverrideActive)
+            {
+                requested = MobileGraphicsPolicy.Apply(requested);
+            }
             _shared.Requested = requested;
-            var preview = !requested.HasSameDisplay(_applied);
+            var preview = !requested.HasSameDisplay(Applied);
             Apply(requested);
             if (preview && _applied == requested)
             {
@@ -95,6 +102,7 @@ internal sealed class PresentationController
     // Every frame: a manual resize becomes the windowed size; a maximized window keeps the size it is restored to.
     public void CaptureWindowSize(int width, int height)
     {
+        if (OperatingSystem.IsAndroid()) return;
         if (_applied is null || _applied.WindowMode != WindowMode.Windowed || _window.IsMaximized)
         {
             return;
@@ -120,6 +128,7 @@ internal sealed class PresentationController
     // restores them).
     public void CaptureWindowPlacement()
     {
+        if (OperatingSystem.IsAndroid()) return;
         if (_applied is null || _shared.AwaitingConfirmation || _applied.WindowMode != WindowMode.Windowed || _shared.Requested != _applied)
         {
             return;
@@ -141,7 +150,7 @@ internal sealed class PresentationController
     public long Pace(bool active)
     {
         var started = Stopwatch.GetTimestamp();
-        var deadline = _pacer.Schedule(started, Stopwatch.Frequency, _applied.FrameLimit(active));
+        var deadline = _pacer.Schedule(started, Stopwatch.Frequency, Applied.FrameLimit(active));
         var now = started;
         while (now < deadline)
         {
@@ -155,6 +164,7 @@ internal sealed class PresentationController
 
     public Task CompleteAsync() => _store.CompleteAsync();
 
+    [MemberNotNull(nameof(_applied))]
     private void Apply(ClientSettings settings)
     {
         _shared.Requested = settings;
@@ -178,6 +188,10 @@ internal sealed class PresentationController
         {
             ConsoleClientLog.Instance.Error("[Display] Requested configuration failed; restoring the accepted settings.", exception);
             var fallback = _applied is null ? new ClientSettings() : _accepted;
+            if (OperatingSystem.IsAndroid() && !RegressionOverrideActive)
+            {
+                fallback = MobileGraphicsPolicy.Apply(fallback);
+            }
             // PreparingDeviceSettings reads Requested, so rollback must publish it before ApplyChanges.
             _shared.Requested = fallback;
             _shared.EffectiveDisplay = _display.Apply(fallback);
@@ -187,11 +201,27 @@ internal sealed class PresentationController
         }
     }
 
+    private static bool RegressionOverrideActive
+    {
+        get
+        {
+#if DEBUG
+            return OperatingSystem.IsAndroid() && PristonTale.Gameplay.Screens.Framework.AndroidRegressionSession.Active
+                && PristonTale.Gameplay.Screens.Framework.AndroidRegressionSession.Scenario != "rotation";
+#else
+            return false;
+#endif
+        }
+    }
+
     private void Accept()
     {
-        _accepted = _applied;
-        _shared.Requested = _applied;
+        _accepted = Applied;
+        _shared.Requested = _accepted;
         _shared.AwaitingConfirmation = false;
-        _store.QueueSave(_accepted);
+        if (!RegressionOverrideActive)
+        {
+            _store.QueueSave(_accepted);
+        }
     }
 }

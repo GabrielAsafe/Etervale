@@ -72,6 +72,9 @@ public sealed partial class PristonRenderer : IDisposable
     private readonly PristonGpuMeshBuilder _meshBuilder;
     private readonly BatchUploader _batchUploader;
     private RenderTarget2D _shadowMap;
+    // ETERVALE_H700_LOW_FX_MARKER
+    private readonly bool _h700LowFx;
+    private readonly ContentManager _h700FxContent;
     private readonly PresentationSettings _presentation;
     private readonly PristonSceneTargets _sceneTargets;
     private int _multiSampleCount;
@@ -91,6 +94,7 @@ public sealed partial class PristonRenderer : IDisposable
     private uint _renderTime => _renderClock.Milliseconds;
     private bool _disposed;
     private bool _m143GpuTimerAttempted;
+    private bool _mobileGpuProbe;
     private readonly PristonDayNightCycle _dayNight = new();
 
     // Stage lamps (Shaders/Lighting/Shading.hlsli): the illuminance at the reference distance (150 units), in units of the
@@ -117,20 +121,21 @@ public sealed partial class PristonRenderer : IDisposable
     private readonly PristonShadowCascades _cascades = new();
     private ShadowFilterMode _shadowFilter = ShadowFilterMode.Pcss;
     private bool _ambientOcclusion = true;
+    private bool _depthPrepass = true;
     private bool _contactShadows = true;
     private bool _fullShadowRefresh = true;
     private int _cascadeMask;
     private Vector3 _shadowLightDirection;
     private PristonScreenOcclusion _screenOcclusion;
     private readonly PristonLampShadows _lampShadows;
-    private readonly PristonLightCulling _lightCulling;
-    private readonly PristonEnvironmentLighting _environment;
-    private readonly PristonScreenReflections _reflections;
+    private PristonLightCulling _lightCulling;
+    private PristonEnvironmentLighting _environment;
+    private PristonScreenReflections _reflections;
     private bool _screenReflections = true;
     private PristonFrameContext _reflectionFrame;
     private PristonCalibrationSpheres _calibration;
     private bool _calibrationSpheres;
-    private readonly PristonVolumetricLight _volumetric;
+    private PristonVolumetricLight _volumetric;
     private bool _volumetricLight = true;
     private bool _imageBasedLighting = true;
     private int _lampShadowRedraw;
@@ -150,6 +155,8 @@ public sealed partial class PristonRenderer : IDisposable
     private int _shadowDrawCalls;
     private int _lampShadowMapsUpdated;
 
+    // ETERVALE_H700_LITE_V1_MARKER
+    private readonly bool _h700Lite;
     private readonly GlowRenderer _glowRenderer;
     private readonly PristonSkyCapture _skyCapture;
     private Vector3 _towardSun = Vector3.Up;
@@ -178,32 +185,125 @@ public sealed partial class PristonRenderer : IDisposable
         _graphicsDevice = graphicsDevice;
         _log = log ?? ConsoleClientLog.Instance;
         _presentation = presentation;
+        _h700Lite = System.Environment.GetEnvironmentVariable("ETERVALE_H700_LITE") == "1";
+        _h700LowFx = System.Environment.GetEnvironmentVariable("ETERVALE_H700_LOW_FX") == "1";
+        _h700FxContent = content;
+        void H700Stage(string stage)
+        {
+            if (System.Environment.GetEnvironmentVariable("ETERVALE_H700_TRACE_RENDERER") != "1")
+                return;
+            using var process = System.Diagnostics.Process.GetCurrentProcess();
+            var rss = process.WorkingSet64 / (1024 * 1024);
+            var heap = System.GC.GetTotalMemory(false) / (1024 * 1024);
+            _log.Info($"[H700 RENDER] {stage}; RSS={rss} MiB; heap={heap} MiB");
+        }
+
+        H700Stage("01 state cache");
         _stateCache = new PristonRenderStateCache(graphicsDevice);
+        H700Stage("02 texture loader");
         _textureLoader = new PristonTextureLoader(graphicsDevice, _log);
+        H700Stage("03 texture initialize");
         _textureLoader.Initialize();
+        H700Stage("04 shader library");
         _shaders = new PristonShaderLibrary(content, _log, _textureLoader.White);
+        H700Stage("05 scene targets / post");
         _sceneTargets = new PristonSceneTargets(graphicsDevice, content, _log);
+        H700Stage("06 material factory");
         _materialFactory = new PristonMaterialRuntimeFactory(_textureLoader);
+        H700Stage("07 mesh builder");
         _meshBuilder = new PristonGpuMeshBuilder(graphicsDevice);
+        H700Stage("08 batch uploader");
         _batchUploader = new BatchUploader(graphicsDevice);
-        _glowRenderer = new GlowRenderer(graphicsDevice, content, _log);
+        H700Stage("09 glow renderer");
+        if (!_h700Lite)
+            _glowRenderer = new GlowRenderer(graphicsDevice, content, _log);
+        else
+            System.Console.WriteLine("[H700 LITE] SKIP GlowRenderer (Effects/Unlit)");
+        H700Stage("10 sky capture");
         _skyCapture = new PristonSkyCapture(graphicsDevice);
+        H700Stage("11 lamp shadows");
         _lampShadows = new PristonLampShadows(graphicsDevice, _log);
-        _environment = new PristonEnvironmentLighting(graphicsDevice, _sceneTargets.Triangle,
-            PristonShaderLibrary.LoadRequired(content, PristonEnvironmentLighting.Asset, _log));
-        _reflections = new PristonScreenReflections(graphicsDevice, _sceneTargets.Triangle,
-            PristonShaderLibrary.LoadRequired(content, PristonScreenReflections.Asset, _log));
-        _volumetric = new PristonVolumetricLight(graphicsDevice, _sceneTargets.Triangle,
-            PristonShaderLibrary.LoadRequired(content, PristonVolumetricLight.Asset, _log));
-        _lightCulling = new PristonLightCulling(graphicsDevice, PristonShaderLibrary.LoadRequired(content, PristonLightCulling.Asset, _log));
-        _screenOcclusion = new PristonScreenOcclusion(graphicsDevice, _sceneTargets.Triangle,
-            PristonShaderLibrary.LoadRequired(content, PristonScreenOcclusion.Asset, _log));
-        _physicalSky = new PristonPhysicalSky(graphicsDevice, content, _sceneTargets.Triangle, _log);
+        H700Stage("12 environment");
+        if (!_h700LowFx)
+            _environment = new PristonEnvironmentLighting(graphicsDevice, _sceneTargets.Triangle,
+                PristonShaderLibrary.LoadRequired(content, PristonEnvironmentLighting.Asset, _log));
+        else
+            System.Console.WriteLine("[H700 LOWFX] DEFER Environment");
+        H700Stage("13 reflections");
+        if (!_h700LowFx && !OperatingSystem.IsAndroid())
+            _reflections = new PristonScreenReflections(graphicsDevice, _sceneTargets.Triangle,
+                PristonShaderLibrary.LoadRequired(content, PristonScreenReflections.Asset, _log));
+        else
+            _log.Info("[Rendering] Defer Reflections until first use.");
+        H700Stage("14 volumetric");
+        if (!_h700LowFx && !OperatingSystem.IsAndroid())
+            _volumetric = new PristonVolumetricLight(graphicsDevice, _sceneTargets.Triangle,
+                PristonShaderLibrary.LoadRequired(content, PristonVolumetricLight.Asset, _log));
+        else
+            _log.Info("[Rendering] Defer Volumetric until first use.");
+        H700Stage("15 light culling");
+        if (!_h700LowFx)
+            _lightCulling = new PristonLightCulling(graphicsDevice, PristonShaderLibrary.LoadRequired(content, PristonLightCulling.Asset, _log));
+        else
+            System.Console.WriteLine("[H700 LOWFX] DEFER LightCull");
+        H700Stage("16 screen occlusion");
+        if (!_h700LowFx && !OperatingSystem.IsAndroid())
+            _screenOcclusion = new PristonScreenOcclusion(graphicsDevice, _sceneTargets.Triangle,
+                PristonShaderLibrary.LoadRequired(content, PristonScreenOcclusion.Asset, _log));
+        else
+            _log.Info("[Rendering] Defer ScreenOcclusion until first use.");
+        H700Stage("17 physical sky / 3D noise");
+        if (!_h700LowFx && !OperatingSystem.IsAndroid())
+            _physicalSky = new PristonPhysicalSky(graphicsDevice, content, _sceneTargets.Triangle, _log);
+        else
+            _log.Info("[Rendering] Defer PhysicalSky until first use.");
+        H700Stage("18 quality / shadow map");
         ApplyQuality(presentation?.Rendering ?? new ClientSettings());
+        H700Stage("19 renderer constructor pronto");
         if (_presentation is not null)
         {
             _presentation.RenderingChanged += ApplyQuality;
         }
+    }
+
+    private void H700EnsureEnvironment()
+    {
+        if (_environment is not null) return;
+        System.Console.WriteLine("[H700 LOWFX] LOAD Environment por necessidade");
+        _environment = new PristonEnvironmentLighting(_graphicsDevice, _sceneTargets.Triangle,
+            PristonShaderLibrary.LoadRequired(_h700FxContent, PristonEnvironmentLighting.Asset, _log));
+    }
+
+    private void H700EnsureReflections()
+    {
+        if (_reflections is not null) return;
+        _log.Info("[Rendering] Load Reflections on first use.");
+        _reflections = new PristonScreenReflections(_graphicsDevice, _sceneTargets.Triangle,
+            PristonShaderLibrary.LoadRequired(_h700FxContent, PristonScreenReflections.Asset, _log));
+    }
+
+    private void H700EnsureVolumetric()
+    {
+        if (_volumetric is not null) return;
+        _log.Info("[Rendering] Load Volumetric on first use.");
+        _volumetric = new PristonVolumetricLight(_graphicsDevice, _sceneTargets.Triangle,
+            PristonShaderLibrary.LoadRequired(_h700FxContent, PristonVolumetricLight.Asset, _log));
+    }
+
+    private void H700EnsureLightCulling()
+    {
+        if (_lightCulling is not null) return;
+        System.Console.WriteLine("[H700 LOWFX] LOAD LightCull por necessidade");
+        _lightCulling = new PristonLightCulling(_graphicsDevice,
+            PristonShaderLibrary.LoadRequired(_h700FxContent, PristonLightCulling.Asset, _log));
+    }
+
+    private void H700EnsureScreenOcclusion()
+    {
+        if (_screenOcclusion is not null) return;
+        _log.Info("[Rendering] Load ScreenOcclusion on first use.");
+        _screenOcclusion = new PristonScreenOcclusion(_graphicsDevice, _sceneTargets.Triangle,
+            PristonShaderLibrary.LoadRequired(_h700FxContent, PristonScreenOcclusion.Asset, _log));
     }
 
     private void ApplyQuality(ClientSettings settings)
@@ -222,6 +322,7 @@ public sealed partial class PristonRenderer : IDisposable
         _lampShadows.Configure(settings.ShadowsEnabled ? settings.LampShadowCount : 0, settings.LampShadowTileSize);
         _shadowFilter = settings.ShadowFilter;
         _ambientOcclusion = settings.AmbientOcclusion;
+        _depthPrepass = settings.DepthPrepass;
         _contactShadows = settings.ContactShadows;
         _imageBasedLighting = settings.ImageBasedLighting;
         _screenReflections = settings.ScreenSpaceReflections;
@@ -524,7 +625,17 @@ public sealed partial class PristonRenderer : IDisposable
     // Opaque and Masked (with the motion and depth targets of the temporal anti-aliasing), Transparent, Glow. The HDR
     // scene stays bound after Draw so effects can add to it; ComposeScene then runs the post chain (Temporal, Exposure,
     // Bloom, DisplayTransform, PostAntiAliasing) into the caller's target.
-    public void Draw(PristonCamera camera)
+    public void Draw(PristonCamera camera) => Draw(camera, 100);
+
+    public Point SceneRenderSize => new(_sceneTargets.Width, _sceneTargets.Height);
+
+    internal static int MotionEndTicks(PristonMotionInfo motion, PristonModel skeleton) =>
+        motion.EndFrame > motion.StartFrame ? (int)motion.EndFrame * GameUnits.FrameTicks : skeleton.LastFrame;
+
+    internal static bool ShouldUseDepthPrepass(bool supported, bool skipOptional, bool temporal, bool needsDepth) =>
+        supported && (!skipOptional || temporal || needsDepth);
+
+    public void Draw(PristonCamera camera, int sceneScalePercent, bool skipOptionalDepthPrepass = false, bool profileGpu = false)
     {
         _lodFrustum.Matrix = camera.View * camera.Projection;
         _lodFocus = camera.Target;
@@ -539,12 +650,14 @@ public sealed partial class PristonRenderer : IDisposable
         var twoSidedBatches = 0;
         var visibleStaticMeshDiagnostics = new PristonMeshDiagnostics();
         var temporal = _postSettings.AntiAliasing == AntiAliasingMode.Taa && DebugView != PristonDebugView.Overdraw;
-        // The depth pre-pass pays for itself: the lit pass shades each pixel once and the light tiles get depth bounds.
-        var prepass = _multiSampleCount == 0 && DebugView != PristonDebugView.Overdraw;
+        var prepass = !_h700Lite && PristonDepthPrepassPolicy.ShouldRun(
+            _multiSampleCount, DebugView == PristonDebugView.Overdraw, DebugView == PristonDebugView.Shaded,
+            temporal, _depthPrepass && !skipOptionalDepthPrepass, _ambientOcclusion, _contactShadows,
+            _screenReflections, _volumetricLight);
         // Binding the scene target ends the caller's render pass, so the profiler can reset its timestamps outside one.
-        _sceneTargets.Begin(_multiSampleCount, temporal, prepass);
-        // M1.4.3 GPU timings are opt-in and only started on the rendering thread.
-        if (!_m143GpuTimerAttempted && Environment.GetEnvironmentVariable("ETV_FOREST_GPU_TIMERS") == "1")
+        _sceneTargets.Begin(_multiSampleCount, temporal, prepass, sceneScalePercent);
+        _mobileGpuProbe = profileGpu;
+        if (!_m143GpuTimerAttempted && (profileGpu || Environment.GetEnvironmentVariable("ETV_FOREST_GPU_TIMERS") == "1"))
         {
             _m143GpuTimerAttempted = true;
             try
@@ -557,7 +670,11 @@ public sealed partial class PristonRenderer : IDisposable
                 _log.Info($"[ETV] M1.4.3 GPU timers unavailable: {error.GetType().Name}");
             }
         }
-        Profiler.BeginFrame();
+        Profiler.BeginFrame(profileGpu);
+        if (_mobileGpuProbe && Profiler.GpuTimersAvailable)
+        {
+            Profiler.Begin(RenderSection.SceneTotal);
+        }
         Profiler.Begin(RenderSection.Frame);
         EnsureBatchLists();
         _batchUploader.BeginFrame();
@@ -678,6 +795,7 @@ public sealed partial class PristonRenderer : IDisposable
         frame = frame with { FogSky = PrepareFogSky(frame, skyVisible, skyPosition) };
         if (_imageBasedLighting && DebugView != PristonDebugView.Overdraw)
         {
+            H700EnsureEnvironment();
             if (_environment.ShouldRefresh(_renderTime))
             {
                 Profiler.Begin(RenderSection.Environment);
@@ -689,13 +807,18 @@ public sealed partial class PristonRenderer : IDisposable
         }
         else
         {
-            frame = frame with { Environment = new PristonEnvironmentFrame(null, null, _environment.BrdfLut) };
+            frame = frame with { Environment = new PristonEnvironmentFrame(null, null, _environment?.BrdfLut ?? _textureLoader.White) };
         }
+
+        var cullLights = lighting.PointLights.Count > 0 && !_h700Lite;
+        var cullBeforeHdr = cullLights && !_sceneTargets.Prepass;
+        var earlyTiles = cullBeforeHdr ? CullLocalLights(frame, null) : default;
 
         Profiler.Begin(RenderSection.Sky);
         if (skyVisible)
         {
-            _sceneTargets.BeginSky(SkyColor);
+            _sceneTargets.BeginSky(SkyColor, PristonSceneTargets.SkyTargetFormat(OperatingSystem.IsAndroid(), FieldSky, PhysicalSkyShown),
+                profileGpu ? Profiler : null);
             _stateCache.InvalidateDeviceState();
             var skyView = frame.View;
             skyView.Translation = Vector3.Zero;
@@ -716,11 +839,16 @@ public sealed partial class PristonRenderer : IDisposable
                 ref visibleStaticMeshDiagnostics);
         }
 
-        _sceneTargets.Fill(skyVisible, displayScale / SkyFlash, skyRadiance * SkyFlash);
+        _sceneTargets.Fill(skyVisible, displayScale / SkyFlash, skyRadiance * SkyFlash, profileGpu ? Profiler : null);
         Profiler.End(RenderSection.Sky);
 
         _stateCache.InvalidateDeviceState();
         _stateCache.SetDepthStencilState(PristonDepth.Write);
+        if (cullBeforeHdr)
+        {
+            frame = frame with { Tiles = earlyTiles };
+        }
+
         _shaders.ApplyFrame(frame);
         _prepassDrawn = false;
         if (_sceneTargets.Prepass)
@@ -732,6 +860,7 @@ public sealed partial class PristonRenderer : IDisposable
             var contact = _contactShadows && sunShadowsEnabled && SunLights;
             if (_ambientOcclusion || contact)
             {
+                H700EnsureScreenOcclusion();
                 Profiler.Begin(RenderSection.AmbientOcclusion);
                 var occlusion = _screenOcclusion.Run(
                     _sceneTargets.LinearDepth,
@@ -752,15 +881,9 @@ public sealed partial class PristonRenderer : IDisposable
             _prepassDrawn = true;
         }
 
-        if (lighting.PointLights.Count > 0)
+        if (cullLights && !cullBeforeHdr)
         {
-            Profiler.Begin(RenderSection.LightCulling);
-            var near = PristonDepth.NearPlane(frame.Projection);
-            var far = PristonDepth.FarPlane(frame.Projection);
-            var tiles = _lightCulling.Run(lighting.PointLights, frame.View, frame.Projection, near, far, _sceneTargets.Width,
-                _sceneTargets.Height, _prepassDrawn ? _sceneTargets.LinearDepth : null, _textureLoader.White);
-            Profiler.End(RenderSection.LightCulling);
-            frame = frame with { Tiles = tiles };
+            frame = frame with { Tiles = CullLocalLights(frame, _prepassDrawn ? _sceneTargets.LinearDepth : null) };
             _shaders.ApplyFrame(frame);
             _sceneTargets.Bind();
             _stateCache.InvalidateDeviceState();
@@ -791,28 +914,32 @@ public sealed partial class PristonRenderer : IDisposable
         }
 
         _frameGlowLights.Clear();
-        foreach (var stage in _stages)
+        Profiler.Begin(RenderSection.Glow);
+        if (_glowRenderer is not null && PristonDayNightCycle.LampsLit(_lampFactor))
         {
-            _frameGlowLights.AddRange(stage.GlowLights);
-            foreach (var prop in stage.AnimatedModels)
+            foreach (var stage in _stages)
             {
-                if (prop.IsGlowEmitter)
+                _frameGlowLights.AddRange(stage.GlowLights);
+                foreach (var prop in stage.AnimatedModels)
                 {
-                    _frameGlowLights.Add(new PristonPointLight(
-                        prop.WorldCenter(),
-                        EmitterGlowRadius * stage.GlowScale,
-                        prop.GlowColor,
-                        stage.GlowIntensity));
+                    if (prop.IsGlowEmitter)
+                    {
+                        _frameGlowLights.Add(new PristonPointLight(
+                            prop.WorldCenter(),
+                            EmitterGlowRadius * stage.GlowScale,
+                            prop.GlowColor,
+                            stage.GlowIntensity));
+                    }
                 }
             }
-        }
 
-        Profiler.Begin(RenderSection.Glow);
-        _glowRenderer.Draw(frame, _frameGlowLights, _lampFactor);
+            _glowRenderer.Draw(frame, _frameGlowLights, _lampFactor);
+        }
         Profiler.End(RenderSection.Glow);
         // Shafts of the sun only: the moon's are too faint to pay for.
         if (_prepassDrawn && _volumetricLight && sunShadowsEnabled && SunLights)
         {
+            H700EnsureVolumetric();
             Profiler.Begin(RenderSection.Volumetric);
             // The march stops where the distance fog starts, which covers the medium beyond.
             _volumetric.Run(
@@ -880,7 +1007,13 @@ public sealed partial class PristonRenderer : IDisposable
             default,
             _lastDeltaSeconds,
             DebugView == PristonDebugView.ExposureFalseColour);
+        var finishGpuProbe = _mobileGpuProbe && Profiler.GpuTimersAvailable && _sceneTargets.Active;
         _sceneTargets.Compose(postFrame, _temporalFrame, Profiler);
+        if (finishGpuProbe)
+        {
+            Profiler.End(RenderSection.SceneTotal);
+            Profiler.FinishGpuFrame();
+        }
         _stateCache.InvalidateDeviceState();
         _motionFrame++;
     }
@@ -963,12 +1096,17 @@ public sealed partial class PristonRenderer : IDisposable
         BoundingBox Bounds,
         bool ShadowCoveredByAggregate = false);
 
-    private readonly record struct StaticMergeKey(
+    internal readonly record struct StaticMergeKey(
         Texture2D Texture,
         bool AlphaTest,
         bool TwoSided,
         bool SelfIllum,
-        BlendState Blend);
+        uint BlendType,
+        BlendState Blend,
+        float Transparency,
+        PristonStageOperation BaseOperation,
+        PristonMaterialLayer Layer,
+        PristonMaterialDescription Description);
 
     private readonly record struct AnimatedMergeKey(
         Texture2D Texture,
@@ -996,16 +1134,16 @@ public sealed partial class PristonRenderer : IDisposable
         _shadowMap.Dispose();
         DisposeInstancedForestGroups();
         Profiler.Dispose();
-        _glowRenderer.Dispose();
+        _glowRenderer?.Dispose();
         _skyCapture.Dispose();
         _sceneTargets.Dispose();
-        _screenOcclusion.Dispose();
+        _screenOcclusion?.Dispose();
         _lampShadows.Dispose();
-        _lightCulling.Dispose();
-        _environment.Dispose();
-        _reflections.Dispose();
-        _volumetric.Dispose();
-        _physicalSky.Dispose();
+        _lightCulling?.Dispose();
+        _environment?.Dispose();
+        _reflections?.Dispose();
+        _volumetric?.Dispose();
+        _physicalSky?.Dispose();
         _shaders.Dispose();
         _textureLoader.Dispose();
         _disposed = true;
@@ -1193,14 +1331,14 @@ public sealed partial class PristonRenderer : IDisposable
         public void SeekMotion(int framesFromStart)
         {
             var start = StartTicks(Motion);
-            var end = EndTicks(Motion, Instance.Actor.Skeleton.LastFrame);
+            var end = MotionEndTicks(Motion, Instance.Actor.Skeleton);
             Frame = Math.Clamp(start + framesFromStart * GameUnits.FrameTicks, start, Math.Max(start, end));
         }
 
         public void Advance(float deltaSeconds)
         {
             var start = StartTicks(Motion);
-            var end = EndTicks(Motion, Instance.Actor.Skeleton.LastFrame);
+            var end = MotionEndTicks(Motion, Instance.Actor.Skeleton);
             if (end <= start)
             {
                 Frame = start;
@@ -1233,14 +1371,11 @@ public sealed partial class PristonRenderer : IDisposable
         public void SetFrame(float ticks)
         {
             var start = StartTicks(Motion);
-            var end = EndTicks(Motion, Instance.Actor.Skeleton.LastFrame);
+            var end = MotionEndTicks(Motion, Instance.Actor.Skeleton);
             Frame = end > start ? MathHelper.Clamp(ticks, start, end - 1) : start;
         }
 
         private static int StartTicks(PristonMotionInfo motion) => (int)motion.StartFrame * GameUnits.FrameTicks;
-
-        private static int EndTicks(PristonMotionInfo motion, int fallback) =>
-            motion.EndFrame > motion.StartFrame ? (int)motion.EndFrame * GameUnits.FrameTicks : fallback;
 
         // Only one-shots driven by gameplay return to Stand; unlisted motions hold their final pose.
         private static bool ReturnsToStand(PristonMotionInfo motion)

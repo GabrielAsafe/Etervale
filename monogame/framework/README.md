@@ -15,6 +15,10 @@ The client projects (`Client/PristonTale`, `Client/PristonTale.Engine3D`, `Clien
 
 MonoGame's licence (MS-PL) is `../LICENSE-MonoGame.txt`.
 
+XNB content readers use explicit built-in factories, including compatible assembly-qualified XNA and MonoGame names.
+Custom content readers must be registered with `ContentTypeReaderManager.AddTypeCreator` before loading their XNBs;
+unknown readers fail explicitly rather than invoking reflection. Clearing custom factories leaves built-ins available.
+
 ## How it was obtained (pinned)
 
 1. `git clone --depth 1 --branch v3.8.6 https://github.com/MonoGame/MonoGame.git` (tag commit
@@ -68,3 +72,8 @@ Every change is marked `Etervale fork` in the source and has a document in `../i
   (`StorageKind`, `StorageInfo`), the thread group size and the requirements (`ShaderRequirements`; a ray-query shader
   is refused with `NotSupportedException` until the runtime binds acceleration structures);
   `EffectParameterType.AccelerationStructure`.
+
+- Android serial presentation defers graphics-resource finalizers to the graphics-device boundary; see
+  [issue 020](../issues/020-android-native-finalizers.md). Desktop finalization is unchanged.
+
+The Vulkan runtime interface version is 10; rebuild the matching native library. See [attachment sample counts](../issues/033-vulkan-attachment-samples.md).

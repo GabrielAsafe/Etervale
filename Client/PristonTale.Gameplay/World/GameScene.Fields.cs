@@ -105,6 +105,7 @@ public sealed partial class GameScene
         var actorScene = _actorScene;
         _playerComposer = new PlayerActorComposer(actorScene, _actorLoader);
         _monsterComposer = new ModelActorComposer(actorScene, _actorLoader);
+        _mobileDropId = Guid.Empty;
         _groundLoot = new GroundLootPresentation(actorScene, _actorLoader, _assetRoot, _log);
         _lootInteraction = new GroundLootInteraction(ApplyInventoryAsync, _log, drop => _fieldAudio?.PlayItem(drop.CatalogKey, drop.Gold),
             drop => PickupToCursor?.Invoke(drop.ItemCode) == true, (ok, revision) => PickupToCursorAnswered?.Invoke(ok, revision));
@@ -113,6 +114,11 @@ public sealed partial class GameScene
 
     private void RequestField(FieldDef field, bool priority = false)
     {
+        // ETERVALE_ANDROID_STREAMING_V8: campo atual + 1 vizinho. Teleporte explicito tem prioridade.
+        // Se o campo anterior ainda esta presente, aguardar a sua libertacao.
+        if (OperatingSystem.IsAndroid() && !priority && _fields.Count >= 2)
+            return;
+
         if (!IsLoaded(field.Id))
         {
             if (priority)
@@ -183,6 +189,8 @@ public sealed partial class GameScene
         ScanStreaming();
     }
 
+    private readonly FieldNeighbourCache _streamNeighbours = new();
+
     private void ScanStreaming()
     {
         var active = _activeField.Definition;
@@ -190,8 +198,10 @@ public sealed partial class GameScene
         Vector2? movementTarget = _hasMoveTarget ? _moveTarget : null;
         var movementSpeed = _hasMoveTarget ? MovementSpeed(_runMode) : 0f;
         var disconnect = FieldStreamingPolicy.RetentionDistance(movementSpeed);
-        foreach (var neighbour in _worldCatalog.Neighbours(active))
+        var neighbours = _streamNeighbours.Get(_worldCatalog, active);
+        for (var index = 0; index < neighbours.Count; index++)
         {
+            var neighbour = neighbours[index];
             if (IsLoaded(neighbour.Id))
             {
                 continue;
@@ -204,8 +214,9 @@ public sealed partial class GameScene
             }
         }
 
-        foreach (var warp in active.WarpGates)
+        for (var warpIndex = 0; warpIndex < active.WarpGates.Count; warpIndex++)
         {
+            var warp = active.WarpGates[warpIndex];
             var point = WorldSpace.Planar(warp.X, warp.Z);
             if (!WingGates.IsStone(warp)
                 && FieldStreamingPolicy.ShouldPrefetch(player, movementTarget, point, movementSpeed)
@@ -225,8 +236,9 @@ public sealed partial class GameScene
 
             var keep = TryGateSeam(active, field.Definition, out var seam) && Vector2.DistanceSquared(player, seam) < disconnect * disconnect
                 || field.Definition.Id == _preparedDestinationId && _skillClockMs < _preparedDestinationUntilMs;
-            foreach (var warp in active.WarpGates)
+            for (var warpIndex = 0; warpIndex < active.WarpGates.Count; warpIndex++)
             {
+                var warp = active.WarpGates[warpIndex];
                 if (warp.DestinationFieldId == field.Definition.Id
                     && Vector2.DistanceSquared(player, WorldSpace.Planar(warp.X, warp.Z)) < disconnect * disconnect)
                 {
@@ -240,8 +252,9 @@ public sealed partial class GameScene
                 var seamDistance = TryGateSeam(active, field.Definition, out var traceSeam)
                     ? Vector2.Distance(player, traceSeam) : -1f;
                 var nearestWarpDistance = float.MaxValue;
-                foreach (var warp in active.WarpGates)
+                for (var warpIndex = 0; warpIndex < active.WarpGates.Count; warpIndex++)
                 {
+                    var warp = active.WarpGates[warpIndex];
                     if (warp.DestinationFieldId == field.Definition.Id)
                     {
                         nearestWarpDistance = MathF.Min(nearestWarpDistance,
@@ -283,6 +296,9 @@ public sealed partial class GameScene
     {
         if (_activeField == field)
             return;
+        // ETERVALE_ANDROID_MAP_PREFETCH_V29: sinalizar quando o novo mapa passa efetivamente a ativo.
+        if (OperatingSystem.IsAndroid())
+            _log.Info($"[MapLoad] active {_activeField?.Definition.Id ?? "none"} -> {field.Definition.Id}; resident={_fields.Count}");
         _activeField = field;
         _currentField = field.Definition;
         SnapWeatherToField();

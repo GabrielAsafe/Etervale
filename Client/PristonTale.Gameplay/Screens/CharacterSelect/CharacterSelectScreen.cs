@@ -3,6 +3,7 @@ using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
 using PristonTale.Effects.Vfx;
 using PristonTale.Engine3D.Formats;
+using PristonTale.Engine3D.Diagnostics;
 using PristonTale.Engine3D.Rendering;
 using PristonTale.Gameplay.Audio;
 using PristonTale.Gameplay.Effects;
@@ -59,6 +60,9 @@ public sealed class CharacterSelectScreen : GameScreen
 
     private int _hoveredIndex = -1;
     private int _selectedIndex = -1;
+#if DEBUG
+    private bool _regressionRosterReady;
+#endif
     private bool _hoverNewCharacter;
 
     private CharacterBrood _chosenBrood;
@@ -95,15 +99,27 @@ public sealed class CharacterSelectScreen : GameScreen
 
     public override void Enter()
     {
+        // Authentication is already complete. Request the roster while constructing the local scene.
+        // The result is still consumed by PollRoster only after Enter has returned.
+        var overlapRoster = OperatingSystem.IsAndroid();
+        if (overlapRoster)
+        {
+            BeginLoadRoster();
+        }
+
+        MobileDiagnosticTrace.Mark("charselect_scene_begin");
         _renderer = new PristonRenderer(Context.GraphicsDevice, Context.Content, Context.Log, Context.Presentation);
 
         ConfigureLighting(_renderer);
+        MobileDiagnosticTrace.Mark("charselect_renderer_ready");
 
         var stage = _reader.ReadStage(AssetPath(LoginStagePath));
         _renderer.AddStage(stage, Array.Empty<PristonModel>());
+        MobileDiagnosticTrace.Mark("charselect_stage_ready");
 
         _cameraCtl = new CharacterSelectCamera(Context.GraphicsDevice, (int)State.CharacterSelect);
         _scene = new CharacterSelectScene(_renderer, _actorLoader, Context.AssetRoot, _cameraCtl, stage, Context.Log);
+        MobileDiagnosticTrace.Mark("charselect_scene_ready");
 
         _nameField = new TextInputField { MaxLength = MaxNameLength };
 
@@ -112,7 +128,11 @@ public sealed class CharacterSelectScreen : GameScreen
         _view = new CharacterSelectView(Context.SpriteBatch, Context.Font, _assets, _cameraCtl);
         InitEffects();
         _audio = LoginAudio.CharacterSelect(Context.Audio);
-        BeginLoadRoster();
+        MobileDiagnosticTrace.Mark("charselect_ui_ready");
+        if (!overlapRoster)
+        {
+            BeginLoadRoster();
+        }
     }
 
     private void InitEffects()
@@ -194,6 +214,7 @@ public sealed class CharacterSelectScreen : GameScreen
         _busy = Busy.LoadingRoster;
         _errorMessage = string.Empty;
         ResetBackendCall();
+        MobileDiagnosticTrace.Mark("charselect_roster_request");
         _rosterTask = Context.Backend.ListCharactersAsync(_backendCts.Token);
     }
 
@@ -231,6 +252,7 @@ public sealed class CharacterSelectScreen : GameScreen
 
         if (_rosterTask.IsCompletedSuccessfully)
         {
+            MobileDiagnosticTrace.Mark("charselect_roster_response_observed");
             _pendingRoster = _rosterTask.Result;
             _rosterTask = null;
             _rosterPreparationTask = _scene.PrepareRosterAsync(_pendingRoster, _backendCts.Token);
@@ -239,6 +261,10 @@ public sealed class CharacterSelectScreen : GameScreen
         }
 
         Context.Log.Error("[CharSelect] character-list request failed", _rosterTask.Exception?.GetBaseException());
+#if DEBUG
+        AndroidRegressionSession.Mark("failed_roster");
+        AndroidRegressionSession.CancelSelection();
+#endif
         _rosterTask = null;
         _errorMessage = ClientText.Get("CharSelect.LoadFailed");
         _busy = Busy.None;
@@ -254,12 +280,22 @@ public sealed class CharacterSelectScreen : GameScreen
 
         if (_rosterPreparationTask.IsCompletedSuccessfully)
         {
+            MobileDiagnosticTrace.Mark("charselect_roster_cpu_ready");
             BuildCharacters(_pendingRoster);
+            MobileDiagnosticTrace.Mark("charselect_roster_gpu_ready");
+#if DEBUG
+            _regressionRosterReady = true;
+            AndroidRegressionSession.Mark("roster_ready");
+#endif
             _errorMessage = string.Empty;
         }
         else
         {
             Context.Log.Error("[CharSelect] roster actor preparation failed", _rosterPreparationTask.Exception?.GetBaseException());
+#if DEBUG
+            AndroidRegressionSession.Mark("failed_roster_assets");
+            AndroidRegressionSession.CancelSelection();
+#endif
             _errorMessage = ClientText.Get("CharSelect.ModelsFailed");
         }
 
@@ -278,6 +314,24 @@ public sealed class CharacterSelectScreen : GameScreen
 
     private void UpdateCharacterSelect(MouseState mouse)
     {
+#if DEBUG
+        if (_regressionRosterReady && AndroidRegressionSession.TakeCharacter() is { } character)
+        {
+            for (var index = 0; index < _scene.RosterCount; index++)
+            {
+                if (string.Equals(_scene.RosterSummary(index).Name, character, StringComparison.OrdinalIgnoreCase))
+                {
+                    _selectedIndex = index;
+                    AndroidRegressionSession.Mark("character_selected");
+                    BeginEnterWorld();
+                    return;
+                }
+            }
+
+            AndroidRegressionSession.Mark("failed_character_not_found");
+            return;
+        }
+#endif
         var cursor = new Vector2(mouse.X, mouse.Y);
         _hoveredIndex = _scene.PickRoster(cursor, Context.GraphicsDevice.Viewport);
         _hoverNewCharacter = HasFreeSlot && CharSelectLayout.NewCharHotspot(Context.GraphicsDevice.Viewport).Contains(mouse.X, mouse.Y);
@@ -400,6 +454,9 @@ public sealed class CharacterSelectScreen : GameScreen
         _errorMessage = _enterTask.IsCompletedSuccessfully
             ? ClientText.Get("CharSelect.EnterFailure." + _enterTask.Result.Failure)
             : ClientText.Get("CharSelect.Unreachable");
+#if DEBUG
+        AndroidRegressionSession.Mark("failed_enter_world");
+#endif
         _enterTask = null;
         _busy = Busy.None;
         _state = State.CharacterSelect;

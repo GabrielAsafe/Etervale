@@ -16,6 +16,14 @@ public static class HudInventoryLayout
 
     public static Point Origin(HudLayout layout, int slideOffset = 0) => new(0, layout.BottomOffset + slideOffset);
 
+    // The inventory, status and skill windows share the 800 by 200 artwork in the 800 by 600 design canvas.
+    internal static Point CenteredPanelOrigin(HudLayout layout, int slideOffset = 0)
+    {
+        var window = Window(Point.Zero);
+        return new Point((layout.Width - window.Width) / 2 - window.X,
+            (layout.Height - window.Height) / 2 - window.Y + slideOffset);
+    }
+
     public static Rectangle Bag(Point origin) => new(origin.X + 23, origin.Y + 436, Columns * HudGridPlacement.CellSize, Rows * HudGridPlacement.CellSize);
 
     public static Rectangle Cell(Point origin, int anchor, int width = 1, int height = 1) =>

@@ -32,6 +32,61 @@ namespace PristonTale.Gameplay.World;
 // The local player's input: moving, picking loot and targets, approaching NPCs and the attack it shows.
 public sealed partial class GameScene
 {
+    internal Vector2 MobileMove { get; set; }
+    internal Vector2 MobileOrbit { get; set; }
+    internal float MobileZoom { get; set; } // ETERVALE_MOBILE_INPUT_V24
+    internal bool MobileActionOnly { get; set; }
+    internal Point? MobileTap { get; set; } // ETERVALE_MOBILE_TARGET_LOOT_V28
+    internal bool MobileSelectNext { get; set; }
+    internal bool MobileLootNearest { get; set; }
+    internal bool MobileItemNext { get; set; }
+    private Guid _mobileDropId;
+    internal bool MobileTalkNearest { get; set; } // ETERVALE_MOBILE_HUD_EDITOR_V33 // ETERVALE_MOBILE_UI_V32
+    private bool _mobileMoving;
+
+    private void UpdateMobileMovement(MouseState mouse)
+    {
+        // Mouse/skill input and modal locks take priority. Releasing the stick only stops a stick-owned walk.
+        var input = MobileMove;
+        var wanted = input.LengthSquared() > .0001f && CameraInputEnabled && !MovementLocked && !KeyboardCaptured
+            && !SelfCasting && !SelfStunned && !_selfAttacking && !_playerController.LocomotionFrozen && _pendingCast is null
+            && mouse.LeftButton == ButtonState.Released && mouse.RightButton == ButtonState.Released;
+        if (!wanted)
+        {
+            if (_mobileMoving)
+            {
+                _mobileMoving = false;
+                // A new mouse click or cast may already own the destination.
+                if (mouse.LeftButton == ButtonState.Released && mouse.RightButton == ButtonState.Released && !SelfCasting && _pendingCast is null && _attackInput.TargetId == 0 && _npcTargetId == 0)
+                {
+                    StopPredictedMovement();
+                    _reports.Request();
+                }
+            }
+            return;
+        }
+        var forward = new Vector2(_camera.FlatForward.X, _camera.FlatForward.Z);
+        if (forward.LengthSquared() < .0001f) return;
+        forward.Normalize();
+        var right = new Vector2(-forward.Y, forward.X);
+        var direction = forward * input.Y + right * input.X;
+        if (direction.LengthSquared() < .0001f) return;
+        direction.Normalize();
+        if (!_mobileMoving)
+        {
+            EndSkillTrace();
+            CancelPendingCast();
+            ClearAttackTarget();
+            _lootInteraction?.Cancel();
+            _holdCursorMovement = false;
+            _followCursor = false;
+            _reports.Request();
+        }
+        _mobileMoving = true;
+        _moveTarget = _playerBody.PlanarPosition + direction * Math.Max(PlayerRadius * 4f, MovementSpeed(_runMode) * .25f);
+        _hasMoveTarget = true;
+    }
+
     private void UpdatePlayerInput(GameTime gameTime)
     {
         if (_renderer == null || _activeField == null || _camera == null || _playerBody == null)
@@ -52,6 +107,34 @@ public sealed partial class GameScene
             return;
         }
 
+        // ETERVALE_MOBILE_TARGET_LOOT_V28: processa seleção e loot somente quando o cenário está livre.
+        if (OperatingSystem.IsAndroid() && CameraInputEnabled && !MovementLocked && !KeyboardCaptured)
+        {
+            if (MobileSelectNext && _remote is not null)
+            {
+                var target=_remote.NextMobileMonster(_targetSelection.FrameId,_playerBody.Position);
+                if (target!=0)
+                {
+                    if (_attackInput.TargetId!=0 && _attackInput.TargetId!=target) ClearAttackTarget();
+                    _targetSelection.Trace(target);
+                }
+            }
+            if (MobileItemNext && _groundLoot is not null)
+            {
+                if (_groundLoot.TryFindNextMobile(PlayerFeet, 240f, _mobileDropId, out var next, out _))
+                    _mobileDropId = next;
+                else _mobileDropId = Guid.Empty;
+            }
+            if (MobileTap is Point screenPoint) SelectMobileWorldPoint(screenPoint);
+        }
+        // ETERVALE_MOBILE_UI_V32: recolha explícita sem clique ou movimento indiscriminado.
+        if (OperatingSystem.IsAndroid() && CanProcessMobileLoot(MobileLootNearest, MovementLocked, KeyboardCaptured, CameraInputEnabled))
+        {
+            TryMobileLootNearest();
+        }
+        if (OperatingSystem.IsAndroid() && MobileTalkNearest && !MovementLocked
+            && !KeyboardCaptured && CameraInputEnabled && !WorldClicksBlocked)
+            TryMobileTalkNearest(); // ETERVALE_MOBILE_HUD_EDITOR_V33
         if (MovementLocked && (_hasMoveTarget || _followCursor))
         {
             _followCursor = false;
@@ -60,6 +143,12 @@ public sealed partial class GameScene
             _reports.Request();
         }
 
+        if (_mobileMoving && (mouse.LeftButton == ButtonState.Pressed || mouse.RightButton == ButtonState.Pressed))
+        {
+            _mobileMoving = false;
+            StopPredictedMovement();
+            _reports.Request();
+        }
         if (mouse.LeftButton == ButtonState.Released)
         {
             _holdCursorMovement = false;
@@ -87,17 +176,17 @@ public sealed partial class GameScene
             _followCursor = false;
             _holdCursorMovement = false;
             EndSkillTrace();
-            if (TryPickLoot(mouse))
+            if (!MobileActionOnly && TryPickLoot(mouse))
             {
             }
-            else if (!SelfCasting && TryCastSkillClick(mouse, rightButton: false))
+            else if (!MobileActionOnly && !SelfCasting && TryCastSkillClick(mouse, rightButton: false))
             {
             }
             else if (TryPickAttackTarget(mouse))
             {
                 _hasMoveTarget = false;
             }
-            else if (SetMoveTarget(mouse))
+            else if (!MobileActionOnly && SetMoveTarget(mouse))
             {
                 // A ground click during a skill motion is kept: the walk starts once the skill ends.
                 CancelPendingCast();
@@ -127,6 +216,7 @@ public sealed partial class GameScene
             SetMoveTarget(mouse);
         }
 
+        if (OperatingSystem.IsAndroid()) UpdateMobileMovement(mouse);
         if (_hasMoveTarget && !_playerController.LocomotionFrozen && !_selfAttacking && !SelfCasting && !SelfStunned)
         {
             var current = _playerBody.PlanarPosition;
@@ -176,6 +266,87 @@ public sealed partial class GameScene
     private bool LootFloorAt(float x, float referenceHeight, float z, out float height) =>
         TryGetFloorHeightNear(new Vector3(x, 0, z), referenceHeight, out height)
         || TryGetFloorHeightNear(new Vector3(x, 0, z), _playerBody.Height + GroundTraversal.VisualOffset, out height);
+
+    // ETERVALE_MOBILE_TARGET_LOOT_V28: o item usa a mesma aproximação/validação de TryPickLoot.
+    // O monstro recebe frame de seleção, sem ataque nem clique no chão.
+    private void SelectMobileWorldPoint(Point point)
+    {
+        var mouse = new MouseState(point.X,point.Y,0,
+            ButtonState.Released,ButtonState.Released,ButtonState.Released,
+            ButtonState.Released,ButtonState.Released);
+        if (!TryCursorRay(mouse,out var ray)) return;
+        if (_groundLoot is not null && _groundLoot.Pick(point, ray, out var dropId, out _, ShowAllDropLabels))
+        {
+            _mobileDropId = dropId;
+            return;
+        }
+        if (_remote is null
+            || !_remote.TryPick(ray,_remote.SelfEntityId,out var id,out var kind)) return;
+        if (kind==EntityKind.Monster || kind==EntityKind.Player && Fights(id))
+        {
+            if (_attackInput.TargetId!=0 && _attackInput.TargetId!=id) ClearAttackTarget();
+            _targetSelection.Trace(id);
+        }
+        else if (kind==EntityKind.Npc || kind==EntityKind.Player)
+        {
+            // Dialogo e comercio seguem o fluxo normal da seleção por rato.
+            TryPickAttackTarget(mouse);
+        }
+    }
+
+    // ETERVALE_MOBILE_UI_V32: encontra apenas drops próximos, e aproveita
+    // o mesmo caminho de aproximação e a mesma validação usados pelo rato.
+    // MobileLootNearest is a dedicated HUD command, not a mouse click. The virtual cursor may still be over another widget.
+    internal static bool CanProcessMobileLoot(bool requested, bool movementLocked, bool keyboardCaptured, bool cameraInputEnabled) =>
+        requested && !movementLocked && !keyboardCaptured && cameraInputEnabled;
+
+    private bool TryMobileLootNearest()
+    {
+        if (_groundLoot is null || _lootInteraction is null || _lootInteraction.Busy || _playerBody is null)
+            return false;
+        if (_mobileDropId == Guid.Empty)
+        {
+            // First choose a drop; a second LOOT press confirms the exact highlighted item.
+            if (_groundLoot.TryFindNextMobile(PlayerFeet, 240f, Guid.Empty, out var next, out _))
+                _mobileDropId = next;
+            return false;
+        }
+        var id = _mobileDropId;
+        if (!_groundLoot.TryGet(id, out var position))
+        {
+            _mobileDropId = Guid.Empty;
+            return false;
+        }
+        if (!GroundTraversal.CanReachSurface(PlayerFeet,position,_groundFloorQuery))
+            return false;
+        ClearAttackTarget();
+        _npcTargetId=0;
+        _lootInteraction.Select(id);
+        _mobileMoving = false;
+        _moveTarget=new Vector2(position.X,position.Z);
+        _hasMoveTarget=true;
+        _reports.Request();
+        return true;
+    }
+
+    // ETERVALE_MOBILE_HUD_EDITOR_V33: o NPC aproxima-se e abre diálogo pelo fluxo normal.
+    // Botão FALAR não envia um clique de rato nem uma ordem arbitrária ao servidor.
+    private bool TryMobileTalkNearest()
+    {
+        if(_remote is null || _playerBody is null || SelfCasting)return false;
+        var id=_targetSelection.FrameId;
+        if(id==0 || !_remote.TryGetMobileTarget(id,out var kind) || kind!=EntityKind.Npc)
+            id=_remote.NearestMobileNpc(_playerBody.Position,640f);
+        if(id==0)return false;
+        _lootInteraction?.Cancel();
+        ClearAttackTarget();
+        _npcTargetId=id;
+        _approach=ApproachKind.Npc;
+        _npcMoveSent=false;
+        _targetSelection.Trace(id);
+        StopPredictedMovement();
+        return true;
+    }
 
     private bool TryPickLoot(MouseState mouse)
     {
@@ -276,14 +447,23 @@ public sealed partial class GameScene
         {
             return false;
         }
-        if (!TryCursorRay(mouse, out var ray))
+        ulong entityId;
+        EntityKind kind;
+        if (MobileActionOnly)
+        {
+            entityId = _targetSelection.FrameId;
+            if (!_remote.TryGetMobileTarget(entityId, out kind) || kind!=EntityKind.Monster)
+            {
+                // ETERVALE_MOBILE_TARGET_LOOT_V28: ATACAR seleciona um alvo sem depender do cursor central.
+                entityId = _remote.NextMobileMonster(0,_playerBody.Position);
+                if (entityId==0 || !_remote.TryGetMobileTarget(entityId,out kind)) return false;
+            }
+        }
+        else if (!TryCursorRay(mouse, out var ray) || !_remote.TryPick(ray, _remote.SelfEntityId, out entityId, out kind))
         {
             return false;
         }
-        if (!_remote.TryPick(ray, _remote.SelfEntityId, out var entityId, out var kind))
-        {
-            return false;
-        }
+        if (MobileActionOnly && (kind == EntityKind.Npc || kind == EntityKind.Player && !Fights(entityId))) return false;
         // A seller is approached and its shop opened as an NPC's dialog is; another player is approached for the buttons
         // under its portrait, unless the castle's battle zone lets the two fight (the server decides).
         if (kind is EntityKind.Npc || kind == EntityKind.Player && !Fights(entityId))
@@ -359,6 +539,15 @@ public sealed partial class GameScene
     {
         var mouse = Mouse.GetState();
         HoveredDropId = Guid.Empty;
+        if (OperatingSystem.IsAndroid() && _mobileDropId != Guid.Empty)
+        {
+            if (_groundLoot is not null && _groundLoot.TryGet(_mobileDropId, out _))
+            {
+                HoveredDropId = _mobileDropId;
+                return;
+            }
+            _mobileDropId = Guid.Empty;
+        }
         if (_groundLoot is not null && _camera is not null && !PointerCaptured && CameraInputEnabled && TryCursorRay(mouse, out var ray)
             && _groundLoot.Pick(mouse.Position, ray, out var id, out _, ShowAllDropLabels))
         {

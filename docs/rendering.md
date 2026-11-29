@@ -4,6 +4,9 @@
 client collision queries, the HDR renderer (scene, lighting, shadows, sky, post chain) and its diagnostics. Shader
 sources are in [shaders.md](shaders.md); option fields in [client-settings.md](client-settings.md).
 
+The client uses the pinned SharpGLTF.Core source in `ThirdParty/SharpGLTF.Core` for glTF models. Its unknown-extension
+JSON uses the DOM's parser directly, without rooting unrelated reflection-based JSON APIs. See that directory's README.
+
 ## Read this when
 
 - Changing pass order, a render target, the light model, exposure, shadows, fog, IBL, SSR, volumetric light or AA.
@@ -186,16 +189,16 @@ checks.
 | 4 | `LampShadows` | shadows on, lamps lit, rows to redraw | Cube faces of new lamp rows and one other row in turn. |
 | 5 | `SkyCapture` | fog on, sky visible, sky changed | Four 32-px tiles of the dome for the fog colour. |
 | 6 | `Environment` | IBL on, every 250 ms | Six dome faces, SH irradiance, octahedral map, prefiltered atlas. |
-| 7 | `Sky` | always | Dome layers into the sky target (sRGB codes in half floats), then `SkyComposite` fills every scene target. |
-| 8 | `Prepass` | no MSAA, not `Overdraw` | Depth, linear depth, normals (smoothness in alpha), motion of opaque surfaces and cut-outs. |
+| 7 | `Sky` | always | Dome layers into the sky target (display-referred sRGB codes), then `SkyComposite` fills every scene target. |
+| 8 | `Prepass` | no MSAA, not `Overdraw`; preference on, TAA, development view or configured depth effect | Depth, linear depth, normals (smoothness in alpha), motion of opaque surfaces and cut-outs. |
 | 9 | `AmbientOcclusion` | pre-pass ran and AO or contact shadows on | GTAO and contact shadows at half resolution, blur. |
-| 10 | `LightCulling` | any local light | 16x16 tile masks (depth-bounded after the pre-pass). |
+| 10 | `LightCulling` | any local light | 16x16 tile masks; depth-bounded after the pre-pass, otherwise before `Sky` and the HDR fill. |
 | - | (outline) | an actor with `SetActorOutline` | `DrawOutlines`: the actor flat in one colour, shifted 1.4 px scaled by the screen height over 600 (times the outline strength) in four directions, pushed back 16 units and writing depth, so the lit actor covers it and only a rim stays. |
 | 11 | `Opaque`, `Masked` | always | Lit pass; after the pre-pass it tests its surfaces for equal depth without writing it (cut-out texels the pre-pass discarded fail before shading). Without the pre-pass, TAA motion is written here. |
 | 12 | `Reflections` | pre-pass, SSR on, a surface with roughness < 0.3 seen | Scene copy and screen-space reflections. |
 | 13 | `Transparent` | always | Blended queue, back to front. |
 | - | (calibration) | `calibrationSpheres` | Grey and chrome sphere through the lit pass. |
-| 14 | `Glow` | always | Coronas of glow lights and glow-emitter props, scaled by the lamp factor. |
+| 14 | `Glow` | lamps lit | Gather and draw coronas of glow lights and glow-emitter props, scaled by the lamp factor. |
 | 15 | `Volumetric` | pre-pass, volumetric on, sun shadows on, sun up | March, accumulate, composite over the scene. |
 | - | effects | caller | Rain (`PristonRain`), then particles, VFX, mesh effects into the bound HDR scene. |
 | 16 | `Temporal` | TAA | Resolve into history (`ComposeScene`). |
@@ -209,14 +212,52 @@ shadows, SSR, volumetric light, soft particles and depth-bounded tiles. `Overdra
 and IBL and draws everything additive. `Underground` removes sun, sky dome and shadows and lights with a fixed ambient
 and lamps at full.
 
+Without a depth pre-pass, local light culling dispatches before the sky and HDR fill; the tile masks are applied to
+world surfaces after the sky. This avoids interrupting the filled HDR target for compute. With a pre-pass the dispatch
+still reads its linear depth. The HDR colour format, depth, light budget and shader calculations are unchanged.
+`HdrToDisplay` therefore excludes early light culling; `SceneTotal` includes it. The Glow CPU interval includes its
+source gathering, which is skipped when lamps are off. Lamp selection does not scan stage lights when transient lights
+already fill the budget. Queue construction computes sort keys and distances only for visible batches or shadow casters.
+Actor motion end ticks use the clip's end when present, otherwise the skeleton's indexed last-frame scan. Building the
+stage floor-light grid accumulates bounds without allocating a temporary corner array per face.
+
+Without depth input, the light culling buffer is reused only for an identical view, projection parameters, target size
+and ordered light positions/radii. Colours and intensity do not affect the masks; every depth-based dispatch invalidates
+this cache. The HDR colour and depth formats remain unchanged.
+
+Mesh preparation reads the existing corner spans during sky and stage loading, without copying each list into an array.
+The welding pass also accumulates bounds. Streaming workers consume the completed lists without modifying them.
+Opaque texture mip chains share their premultiplied and straight linear levels; transparent textures keep both paths.
+The BRDF lookup pixels are generated once per process; each renderer owns a separate GPU texture. Android constructs
+optional physical sky, reflection, volumetric, screen occlusion, bloom, SMAA and temporal resources on first use rather
+than during bootstrap. This may move their initialization cost to the first frame that actually needs them.
+
+The default cloud-noise pixels are prepared once per process. On Android, CPU preparation starts after the classic sky
+bootstrap, with at most two parallel generation workers; the texture upload still runs on the render thread on first use.
+Worley feature-point offsets are computed once per lattice cell and the same distances and channel normalization are used.
+The cloud shadow pass is skipped when no surface samples its result. Static batches can share PBR maps or a non-scrolling
+layer only when their full material keys agree (including the description, blend, transparency and texture operation).
+The first merge entry reuses its existing corner list; subsequent compatible groups append their corners. Sky layers reuse
+parsed models for repeated paths without changing the authored per-layer tint.
+
+The surface shaders skip local-light evaluation at zero light count, direct-sun work at exactly zero sun radiance,
+leaf transmission for non-transmissive materials and the rim term when no rim is set. PCSS rotates its sample pattern
+only for the wide disk; PCF and the narrow tent do not need it. The original lighting equations, material inputs,
+shadow filter, HDR target format and display transform remain unchanged.
+
 ## Render targets
+
+The Android classic field sky uses `SurfaceFormat.Color` (RGBA8 UNORM, not a hardware sRGB target).
+Its display-referred blending remains separate from the HDR scene. The smaller target clamps and quantises blended
+values; realistic skies, non-field skies and other platforms keep half floats. Changing the sky format recreates
+the target even when the viewport size stays the same.
 
 | Target | Format | Notes |
 |---|---|---|
 | Scene colour + depth | HalfVector4, Depth32Float (reversed) | Pre-exposed linear radiance; MSAA when `Msaa`; `PreserveContents`, filled by `SkyComposite`. |
 | Motion | HalfVector4 | TAA only: uv motion, previous view depth, view depth (negative on cut-outs). |
 | Linear depth, normals | R32F, RGBA8 | Pre-pass only; `SceneLinearDepth` exposes the depth to effects (null without pre-pass). |
-| Sky | sRGB codes in half floats | Dome layers with original blends, or the realistic sky, decoded into the scene. |
+| Sky | RGBA8 for Android classic field domes; HalfVector4 otherwise | Dome layers with original blends, or the realistic sky, decoded into the scene. |
 | Sun shadow atlas | D32F depth surface, `shadowMapSize` | 2x2 tiles from two cascades; casters write depth only (an opaque caster runs no pixel shader) and the lighting samples it; falls back by halves to 1024 if allocation fails. |
 | Lamp shadow atlas | R32F | One row per lamp, six faces of `lampShadowTileSize`. |
 | TAA history | 2 x HalfVector4 | Compressed colour and view depth, ping-pong. |
@@ -440,7 +481,8 @@ they took the domes.
   thirds of fine texture contrast; depth tolerance 0.06; motion of skinned actors from the previous bone
   palette (`PristonSkinPalette` keeps the previous pose, stamped per motion frame), of wind and water from the previous
   animation time. Volumetric and AO noise rotate per frame only with TAA.
-- **MSAA:** scene target multisampled (2-4), the back buffer never.
+- **MSAA:** scene target requests 2-4 samples, negotiated against HDR colour and depth support; zero means single-sampled.
+  The back buffer is never multisampled.
 - **FXAA / SMAA 1x:** on the 8-bit display image after the final pass.
 
 ## Diagnostics
@@ -449,7 +491,29 @@ they took the domes.
   changes, dynamic upload bytes, sun shadow update, lamp shadow cube maps redrawn (`L` in the title), shadow draw
   calls. Shown in the window title (`Ctrl+F3`).
 - `Profiler` (`PristonFrameProfiler`): CPU time per `RenderSection`; GPU time from Vulkan timestamps after
-  `EnableGpuTimers` (benchmark only), read back 4 frames later without waiting.
+  `EnableGpuTimers` (benchmark or Android gameplay diagnostic), read back 4 frames later without waiting.
+  The temporary Android probe logs cumulative GPU milliseconds/sample counts under `ETERVALE_PERF` while F9 is visible.
+  Android target-boundary mode measures `SkyTarget` from the existing sky-target bind to the HDR bind, and
+  `HdrToDisplay` from that HDR bind through world geometry, effects and optional HDR post work, before binding
+  the display output. Its last timestamp may be deferred to the end of the last HDR pass, but it is not recorded
+  in the output pass.
+  The separate sky interval is absent when no dome is drawn; physical-sky preparation and shadow work before the dome
+  are outside it. CPU section timers remain unchanged. Fine-grained GPU sections inside a live render pass are not
+  issued in this mode: tile-based GPUs can defer bottom-of-pipe timestamps to the end of the pass.
+  `totalRaw`, `worldRaw`, `displayRaw` and `aaRaw` retain command-position intervals for continuity with earlier logs.
+  `SceneTotal` markers bracket renderer draw, effects and composition; deferred execution can include subsequent HUD
+  work in the same pass. These are raw intervals, not isolated GPU costs, and they exclude no guaranteed amount of HUD
+  time. No extra render-target switches, barriers or waits are introduced. Desktop profiling retains its sections.
+  Absent results are `n/a`; reset and read misses are counted separately. Repeated sections retain the first completed
+  GPU query pair for the frame. GPU timestamp intervals may overlap; they are not additive and can include gaps between commands.
+  Durations use the selected queue family's timestamp width; unsupported queues leave GPU timing unavailable.
+- `FrameTiming` separates managed render-thread allocations from Update, Draw and Present; Android `allocBytes/frame`
+  reports their means over the same recent frame window as FPS, and preserves the total KB/frame. `drawAllocLast`
+  reports the last completed gameplay draw's scene, HUD (including combat text and ground labels) and portrait allocations.
+  These are instantaneous subregions of Draw, not window averages; other Draw work is not included in their sum.
+  `gcCollectionsTotal` reports process-wide cumulative collection counts by generation, not pause durations.
+  The counters exclude native/GPU allocations and allocations on other threads. No per-frame strings or heap objects
+  are created by the new counters; Android emits them in its existing periodic performance log.
 - `LastStreamingStats`: per `StreamingStep` count, total and worst main-thread milliseconds and bytes of the last stage
   upload (`[Stream] upload steps` log line).
 - `--benchmark-render <assets> <content> <report.json> <fieldId> <settings.json> [seconds runs hour orbit [distance
@@ -488,7 +552,8 @@ they took the domes.
   stage so their depth is bit-identical); MonoGame's `DepthStencilState.Default`/`DepthRead` and `Clear(Color)` (depth 1) reject
   everything there. Shadow maps keep the ordinary range. A 24-bit buffer with the near plane at 1 could not separate
   the original models' layered faces at range, and they flickered under the jitter.
-- Binding a render target ends the Vulkan render pass; the profiler resets timestamps only outside one, so
+- Binding a render target marks the Vulkan target state dirty; the old pass normally ends at the next draw.
+  Timestamp reset can end that already-obsolete pass early, but refuses to split a pass without a pending target switch.
   `_sceneTargets.Begin` precedes `Profiler.BeginFrame`.
 - The sky capture is refreshed before the scene target is cleared, because binding another target may discard it.
 - MonoGame clears `DiscardContents` targets on bind; scene, shadow and LDR targets are `PreserveContents` on purpose.
@@ -519,3 +584,9 @@ they took the domes.
 `cameraSceneryCollision` passes `FieldCollisionQuery` to `PristonCamera`'s follow/orbit collision sweep when
 true (the default), or disables that sweep when false. It does not modify entity collision or server movement
 authority. With it off, the world can visually occlude the camera.
+
+## Android render-fence presentation
+
+Android waits for the submitted render fence after presentation, rather than the entire graphics queue.
+Rendering remains serialized at the frame boundary; presentation itself may still be pending. Existing swapchain-image
+semaphores and frame-slot reuse rules remain unchanged. This diagnostic configuration requires device validation.

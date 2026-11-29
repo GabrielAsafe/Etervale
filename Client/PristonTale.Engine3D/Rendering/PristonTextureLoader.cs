@@ -20,7 +20,12 @@ public sealed class PristonTextureLoader : IDisposable
     private readonly ConcurrentDictionary<string, string> _fallbackDirectories = new(StringComparer.OrdinalIgnoreCase);
     // Per-texture override for shared directories: an opening NPC must not redirect other NPC materials.
     private readonly ConcurrentDictionary<string, string> _namedFallbackDirectories = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly SemaphoreSlim DecodeSlots = new(2, 2);
+    // ETERVALE_ANDROID_STREAMING_V8: uma descodificacao por vez no Android (picos RAM/CPU).
+    private static readonly SemaphoreSlim DecodeSlots = OperatingSystem.IsAndroid()
+        ? new SemaphoreSlim(1, 1) : new SemaphoreSlim(2, 2);
+    // Sky bootstrap is isolated from the live-streaming queue and is limited to two CPU decoders.
+    private static readonly SemaphoreSlim SkyBootstrapSlots = new(2, 2);
+    private readonly SemaphoreSlim _decodeSlots;
     // The classic alpha-test reference value.
     internal const byte AlphaCutoffByte = 60;
     private Texture2D _white;
@@ -28,9 +33,10 @@ public sealed class PristonTextureLoader : IDisposable
 
     // Scene textures upload as sRGB formats, so the sampler decodes them before filtering and shaders read linear
     // colour. displayReferred keeps the encoded values (the sky's layers are composed in sRGB); UI textures always do.
-    public PristonTextureLoader(GraphicsDevice graphicsDevice, IClientLog log = null, bool displayReferred = false)
+    public PristonTextureLoader(GraphicsDevice graphicsDevice, IClientLog log = null, bool displayReferred = false, bool skyBootstrap = false)
     {
         _graphicsDevice = graphicsDevice;
+        _decodeSlots = skyBootstrap && OperatingSystem.IsAndroid() ? SkyBootstrapSlots : DecodeSlots;
         _log = log ?? ConsoleClientLog.Instance;
         _format = displayReferred ? SurfaceFormat.Color : SurfaceFormat.ColorSRgb;
     }
@@ -165,14 +171,14 @@ public sealed class PristonTextureLoader : IDisposable
 
     private async Task<PreparedTexture> DecodeAsync(string directory, string name, string opacity)
     {
-        await DecodeSlots.WaitAsync();
+        await _decodeSlots.WaitAsync();
         try
         {
             return await Task.Run(() => Prepare(directory, name, opacity));
         }
         finally
         {
-            DecodeSlots.Release();
+            _decodeSlots.Release();
         }
     }
 

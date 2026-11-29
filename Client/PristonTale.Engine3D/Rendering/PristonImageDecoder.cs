@@ -48,8 +48,9 @@ public static class PristonImageDecoder
 
     private static DecodedPristonImage LoadBmp(byte[] source, bool coverage)
     {
-        var bytes = (byte[])source.Clone();
-        var a8Header = bytes[0] == 'A' && bytes[1] == '8';
+        var a8Header = source[0] == 'A' && source[1] == '8';
+        // Only the encrypted header is rewritten. Ordinary BMP data can be read directly.
+        var bytes = a8Header ? (byte[])source.Clone() : source;
         if (a8Header)
         {
             for (var i = 0; i < 14; i++)

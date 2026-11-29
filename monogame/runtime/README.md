@@ -26,6 +26,10 @@ Everything the build needs is in the repository except SDL2 and FAudio, which ar
 | `../upstream/*.md` | One note per change: the problem and the fix, as material for an issue the owner files himself. `05-effect-array-elements.md` is about MonoGame's C# (worked around in application code, not part of the patch). MonoGame accepts no contributions written with generative AI (its CONTRIBUTING.md), so these changes are not sent as pull requests. |
 | `../LICENSE-MonoGame.txt`, `CREDITS.md` | MonoGame's licence (MS-PL) and the credits of the vendored and fetched code. |
 
+The Android ARM64 runtime is linked by `Android/EtervaleNativeRuntime/CMakeLists.txt` with 16 KB maximum
+and common ELF page alignment. This meets the ELF alignment requirement for 4 KB and 16 KB Android systems; verify
+all packaged ELF segments and ZIP alignment and test on both page sizes.
+
 ## The changes (`monogame-v3.8.6.patch`)
 
 1. **`independentBlend`.** The runtime creates the Vulkan device without this feature, which a per-target blend state
@@ -163,6 +167,9 @@ Since the C# half was forked too (`../issues/001-framework-from-source.md`), eac
 29. **Maximized state** (`MGP_Window_GetIsMaximized`, `MGP_Window_Maximize`, `../issues/017-window-maximize.md`;
     interface version 7): whether the SDL window is maximized, and maximizing it.
 
+30. **Android surface rotation** (`../issues/018-android-surface-rotation.md`): use the identity presentation
+    transform when supported, because the renderer draws in logical window coordinates rather than pre-rotating images.
+
 The runtime also prints the swapchain image count and present mode, an early submission when the uniform buffer is
 full, and a warning when two resources of one shader share a binding.
 
@@ -211,3 +218,26 @@ The runtime is MonoGame's code, under the Microsoft Public License (`../LICENSE-
 - `src/` (with the fork's changes), the patch and the built libraries are distributed under the MS-PL;
 - the vendored and statically linked libraries keep their own licences (`CREDITS.md`);
 - Etervale's own code uses the runtime as a separate library.
+
+See [Vulkan swapchain resource lifetime](../issues/021-vulkan-swapchain-lifetime.md) for the retirement and
+recreation contract. Android presentation is asynchronous; frame-slot reuse waits for completion.
+
+See [Vulkan sampler retirement](../issues/022-vulkan-sampler-lifetime.md) for the deferred sampler lifetime contract.
+
+See [Vulkan owned texture retirement](../issues/023-vulkan-texture-lifetime.md) for the owned image and depth attachment lifetime contract.
+
+See [Vulkan shader and descriptor-pool retirement](../issues/024-vulkan-shader-lifetime.md) for the deferred shader lifetime contract.
+
+Android waits on submitted fences with bounded retries on timeout; see the Android diagnostics and transfer issues.
+
+See [Android packaged Vulkan validation diagnostics](../issues/027-android-packaged-validation.md) for the opt-in diagnostic build.
+
+Swapchain creation selects a supported composite alpha mode. See [surface alpha selection](../issues/028-swapchain-composite-alpha.md).
+
+Vulkan 1.0 extended feature queries use the enabled KHR entry point. See [feature queries](../issues/029-vulkan-1-0-feature-query.md).
+
+See [attachment sample counts](../issues/033-vulkan-attachment-samples.md). Runtime interface version 10 requires a matching native library.
+
+The shared runtime preserves bound-resource retirement and Android fence retries, and includes the desktop
+[GPU timestamp capabilities](../issues/042-gpu-timestamp-capabilities.md) and checked completion paths.
+See [unified runtime ABI and lifetime policy](../issues/043-unified-vulkan-runtime.md).

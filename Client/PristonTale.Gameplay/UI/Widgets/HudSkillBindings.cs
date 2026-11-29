@@ -15,6 +15,30 @@ public sealed class HudSkillBindings
     // The F1 to F8 keys.
     public const int ShortcutCount = 8;
     private readonly HudSkillShortcut[] _shortcuts = new HudSkillShortcut[ShortcutCount];
+    private uint _mobileChoiceId;
+    private SkillMouseUse _mobileChoiceSide;
+
+    internal bool PrepareMobileSkill(uint skillId)
+    {
+        // A touch has no right mouse button; use the right socket when allowed, otherwise the left.
+        var side = CanSelect(skillId, SkillMouseUse.Right) ? SkillMouseUse.Right : SkillMouseUse.Left;
+        if (!Select(skillId, side))
+        {
+            return false;
+        }
+        _mobileChoiceId = skillId;
+        _mobileChoiceSide = side;
+        return true;
+    }
+
+    internal bool TryAssignMobileShortcut(int index) => _mobileChoiceId != 0 && Assign(index, _mobileChoiceId, _mobileChoiceSide);
+
+    internal void ClearMobileChoice()
+    {
+        _mobileChoiceId = 0;
+        _mobileChoiceSide = SkillMouseUse.None;
+    }
+
     private KeyboardState _previousKeys;
     private MouseState _previousMouse;
     private uint _pressedSkill;
@@ -102,10 +126,14 @@ public sealed class HudSkillBindings
         return true;
     }
 
-    public void Update(KeyboardState keyboard, MouseState mouse, uint hoveredSkill)
+    public void Update(KeyboardState keyboard, MouseState mouse, uint hoveredSkill, bool mobileSkillTouch = false)
     {
         if (mouse.LeftButton == ButtonState.Pressed && _previousMouse.LeftButton == ButtonState.Released)
         {
+            if (mobileSkillTouch && hoveredSkill != 0)
+            {
+                ClearMobileChoice();
+            }
             BeginPress(hoveredSkill, SkillMouseUse.Left);
         }
         else if (mouse.RightButton == ButtonState.Pressed && _previousMouse.RightButton == ButtonState.Released)
@@ -140,7 +168,8 @@ public sealed class HudSkillBindings
         var released = _pressedSide == SkillMouseUse.Left ? mouse.LeftButton == ButtonState.Released : mouse.RightButton == ButtonState.Released;
         if (_pressedSkill != 0 && released)
         {
-            if (!_boundDuringPress && hoveredSkill == _pressedSkill && !Select(_pressedSkill, _pressedSide)
+            if (!_boundDuringPress && hoveredSkill == _pressedSkill
+                && !(mobileSkillTouch && _pressedSide == SkillMouseUse.Left ? PrepareMobileSkill(_pressedSkill) : Select(_pressedSkill, _pressedSide))
                 && _choices.TryGetValue(_pressedSkill, out var refused))
             {
                 Refusal = ClientText.Format(refused.MouseUse == SkillMouseUse.Left ? "SkillWindow.OnlyLeft" : "SkillWindow.OnlyRight", refused.Name);
