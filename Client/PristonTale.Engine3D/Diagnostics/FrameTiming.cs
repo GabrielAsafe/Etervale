@@ -12,7 +12,11 @@ public readonly record struct FrameTimingSample(
     int FramesOver60HzBudget,
     double PresentP95Ms,
     double PresentP99Ms,
-    double PacingP95Ms = 0);
+    double PacingP95Ms = 0)
+{
+    public double FrameP50Ms { get; init; }
+    public int FrameCount { get; init; }
+}
 
 public sealed class FrameTiming
 {
@@ -90,10 +94,15 @@ public sealed class FrameTiming
         }
 
         var frames = Percentiles(_frames);
+        var median = _scratch[(_count - 1) / 2];
         var work = Percentiles(_work);
         var presentation = Percentiles(_presentation);
         sample = new FrameTimingSample(_count * 1000d / total, frames.P95, frames.P99, work.P95, work.P99,
-            (double)allocatedBytes / _count, overBudget, presentation.P95, presentation.P99, Percentiles(_pacing).P95);
+            (double)allocatedBytes / _count, overBudget, presentation.P95, presentation.P99, Percentiles(_pacing).P95)
+        {
+            FrameP50Ms = median,
+            FrameCount = _count
+        };
         return true;
     }
 

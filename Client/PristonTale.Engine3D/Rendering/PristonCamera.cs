@@ -35,6 +35,20 @@ public sealed class PristonCamera
     public Vector3 FlatForward { get; private set; } = Vector3.Forward;
     public Vector3 Target { get; private set; }
 
+    // Mobile touch has no physical cursor at the edge of the display.
+    public bool DirectTouchControls { get; set; }
+
+    public void ApplyMobileOrbit(Vector2 axis, float elapsedSeconds)
+    {
+        if (!float.IsFinite(axis.X) || !float.IsFinite(axis.Y) || !float.IsFinite(elapsedSeconds))
+        {
+            return;
+        }
+        var dt = Math.Clamp(elapsedSeconds, 0f, 0.05f);
+        _yaw += Math.Clamp(axis.X, -1f, 1f) * _settings.EdgeOrbitRadiansPerSecond * dt;
+        _pitch = MathHelper.Clamp(_pitch - Math.Clamp(axis.Y, -1f, 1f) * dt, _settings.MinPitch, _settings.MaxPitch);
+    }
+
     public void Reset(Vector3 target, Vector3 forward)
     {
         _distance = _settings.DefaultDistance;
@@ -116,7 +130,7 @@ public sealed class PristonCamera
             _pitch = MathHelper.Clamp(_pitch + dy * _settings.MouseOrbitSensitivity, _settings.MinPitch, _settings.MaxPitch);
         }
 
-        if (!pointerCaptured && mouse.MiddleButton == ButtonState.Released && viewport.Contains(mouse.Position)
+        if (!DirectTouchControls && !pointerCaptured && mouse.MiddleButton == ButtonState.Released && viewport.Contains(mouse.Position)
             && viewport.Width > _settings.EdgeOrbitWidth * 2 && float.IsFinite(deltaSeconds) && deltaSeconds > 0f)
         {
             if (mouse.X < viewport.Left + _settings.EdgeOrbitWidth)

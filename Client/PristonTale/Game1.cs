@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Diagnostics;
 using PristonTale.Display;
@@ -11,6 +12,7 @@ using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
 using PristonTale.Gameplay.Screens;
 using PristonTale.Gameplay.Screens.Framework;
+using PristonTale.Gameplay.UI.Input;
 using PristonTale.Assets;
 using PristonTale.Protocol.Transport;
 
@@ -23,21 +25,30 @@ public class Game1 : Game
 
     private KeyboardState _lastKeyboardState;
     private readonly FrameTiming _timing = new();
-    private readonly PresentationSettings _presentation = new();
+    private readonly PresentationSettings _presentation;
     private readonly ClientSettingsStore _settingsStore;
+    private readonly string _assetRoot;
     private PresentationController _presentationController;
     private Task _shutdown;
+    private readonly CancellationToken _shutdownRequested;
+    private readonly IClientPlatformInput _platformInput;
 
-    public Game1(string settingsPath = null)
+    public Game1(string settingsPath = null, string assetRoot = null, bool surfaceOwnedDisplay = false, CancellationToken shutdownRequested = default,
+        IClientPlatformInput platformInput = null)
     {
+        _platformInput = platformInput;
+        _shutdownRequested = shutdownRequested;
+        _assetRoot = assetRoot;
         _settingsStore = new ClientSettingsStore(settingsPath ?? ClientSettingsStore.DefaultPath, ConsoleClientLog.Instance);
-        _presentation.Requested = _settingsStore.Load();
+        _presentation = new PresentationSettings { SurfaceOwnedDisplay = surfaceOwnedDisplay, Requested = _settingsStore.Load() };
+        // Native SDL supplies the initial window size. The host, not the saved desktop mode, owns the mobile surface.
+        var bounds = surfaceOwnedDisplay ? Window.ClientBounds : default;
         _graphics = new GraphicsDeviceManager(this)
         {
-            PreferredBackBufferWidth = _presentation.Requested.WindowWidth,
-            PreferredBackBufferHeight = _presentation.Requested.WindowHeight,
+            PreferredBackBufferWidth = surfaceOwnedDisplay && bounds.Width > 0 ? bounds.Width : _presentation.Requested.WindowWidth,
+            PreferredBackBufferHeight = surfaceOwnedDisplay && bounds.Height > 0 ? bounds.Height : _presentation.Requested.WindowHeight,
             GraphicsProfile = GraphicsProfile.HiDef,
-            HardwareModeSwitch = true,
+            HardwareModeSwitch = !surfaceOwnedDisplay,
             SynchronizeWithVerticalRetrace = _presentation.VerticalSync,
             // The scene renders into the renderer's multisampled HDR target; the back buffer receives the display
             // transform and the UI only.
@@ -56,7 +67,8 @@ public class Game1 : Game
     protected override void LoadContent()
     {
         _presentationController = new PresentationController(_presentation, _settingsStore, _graphics, Window);
-        _client = new GameClient(GraphicsDevice, Content, ResolveAssetRoot(), ResolveServerAddress(_presentation.Requested.ServerAddress), _presentation);
+        _client = new GameClient(GraphicsDevice, Content, _assetRoot ?? ResolveAssetRoot(), ResolveServerAddress(_presentation.Requested.ServerAddress),
+            _presentation, _platformInput);
         _client.LoadContent();
         Window.TextInput += (_, args) => _client.TypeCharacter(args.Character);
         ConsoleClientLog.Instance.Info($"[Presentation] GPU={GraphicsDevice.Adapter.DeviceName}; variable timestep; VSync={_presentation.VerticalSync}; maxFps={_presentation.Requested.MaxFps} (0=unlimited).");
@@ -86,6 +98,16 @@ public class Game1 : Game
     {
         var started = Stopwatch.GetTimestamp();
         var allocated = GC.GetAllocatedBytesForCurrentThread();
+        if (_shutdownRequested.IsCancellationRequested)
+        {
+            SuppressDraw();
+            if (_shutdown is null)
+            {
+                Exit();
+                return;
+            }
+        }
+
         if (_shutdown is not null)
         {
             if (_shutdown.IsCompleted)
@@ -97,6 +119,12 @@ public class Game1 : Game
             base.Update(gameTime);
             _timing.RecordUpdate(Stopwatch.GetTimestamp() - started, GC.GetAllocatedBytesForCurrentThread() - allocated);
             return;
+        }
+
+        if (_platformInput is not null)
+        {
+            var parameters = GraphicsDevice.PresentationParameters;
+            _platformInput.Advance(IsActive, parameters.BackBufferWidth, parameters.BackBufferHeight);
         }
 
         var keyboard = Keyboard.GetState();
@@ -128,7 +156,24 @@ public class Game1 : Game
     // title stays the game's name. Sampled only while shown.
     private void UpdateDiagnostics()
     {
-        if (!_client.DiagnosticsShown || !_timing.TrySample(Stopwatch.GetTimestamp(), out var sample))
+        var settings = _presentation.Requested;
+        var sink = _platformInput as IClientPerformanceSink;
+        var capture = settings.PerformanceTelemetry && sink is not null;
+        if ((!_client.DiagnosticsShown && !capture) || !_timing.TrySample(Stopwatch.GetTimestamp(), out var sample))
+        {
+            return;
+        }
+
+        if (capture)
+        {
+            var parameters = GraphicsDevice.PresentationParameters;
+            var rendering = _presentation.Rendering;
+            sink.Publish(new ClientPerformanceSample(sample, _client.RenderMetrics, parameters.BackBufferWidth,
+                parameters.BackBufferHeight, rendering.SceneScalePercent, settings.FrameLimit(IsActive), settings.VerticalSync,
+                settings.Quality, rendering.AntiAliasing, rendering.ShadowsEnabled, rendering.RealisticSky,
+                GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2)));
+        }
+        if (!_client.DiagnosticsShown)
         {
             return;
         }
@@ -181,9 +226,30 @@ public class Game1 : Game
         _timing.RecordPacing(_presentationController.Pace(IsActive));
     }
 
+    // The host's worker also owns cleanup when a graphics failure interrupts Run before normal UnloadContent.
+    public void RunHosted()
+    {
+        try
+        {
+            Run();
+        }
+        finally
+        {
+            if (_client is not null)
+            {
+                _shutdown ??= Task.WhenAll(_client.BeginShutdown(), _presentationController.CompleteAsync());
+                UnloadContent();
+            }
+
+            // Outside the game loop and the Android UI thread: finish the pending session work before releasing SDL.
+            _shutdown?.GetAwaiter().GetResult();
+        }
+    }
+
     protected override void UnloadContent()
     {
         _client?.Dispose();
+        _client = null;
         base.UnloadContent();
     }
 }

@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-android36.0</TargetFramework>
+    <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
+    <RuntimeIdentifier>android-arm64</RuntimeIdentifier>
+    <OutputType>Exe</OutputType>
+    <ApplicationId>com.etervale.game</ApplicationId>
+    <ApplicationVersion>74</ApplicationVersion>
+    <ApplicationDisplayVersion>1.1-integration</ApplicationDisplayVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AndroidPackageFormats>apk</AndroidPackageFormats>
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
+    <EtervaleRuntime Condition="'$(EtervaleRuntime)' == ''">$(MSBuildThisFileDirectory)../../monogame/runtime/bin/android-arm64/libmgruntime.so</EtervaleRuntime>
+    <EtervaleJavaBridge>$(MSBuildThisFileDirectory)../EtervaleSDL2Java/sdl2-android.jar</EtervaleJavaBridge>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>full</TrimMode>
+    <ILLinkTreatWarningsAsErrors>true</ILLinkTreatWarningsAsErrors>
+    <SuppressTrimAnalysisWarnings>false</SuppressTrimAnalysisWarnings>
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+  </PropertyGroup>
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="Etervale.Content.ReflectionReaders" Value="false" Trim="true" />
+    <ProjectReference Include="../../Client/PristonTale.Gameplay/PristonTale.Gameplay.csproj" />
+    <Compile Include="../../Client/PristonTale/Game1.cs" Link="Game/Game1.cs" />
+    <Compile Include="../../Client/PristonTale/Display/*.cs"
+             Exclude="../../Client/PristonTale/Display/DisplayValidationProbe.cs" Link="Game/Display/%(Filename)%(Extension)" />
+    <AndroidNativeLibrary Include="$(EtervaleRuntime)" Link="lib/arm64-v8a/libmgruntime.so" />
+    <AndroidLibrary Include="$(EtervaleJavaBridge)" Bind="false" />
+    <AndroidAsset Include="$(EtervaleContentRoot)/**/*.xnb" Condition="'$(EtervaleContentRoot)' != ''"
+                  LogicalName="Content/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+  <Target Name="RequireAndroidInputs" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(Configuration)' == 'Release' And ('$(PublishTrimmed)' != 'true' Or '$(TrimMode)' != 'full'
+                      Or '$(ILLinkTreatWarningsAsErrors)' != 'true' Or '$(SuppressTrimAnalysisWarnings)' == 'true'
+                      Or '$(JsonSerializerIsReflectionEnabledByDefault)' != 'false')"
+           Text="Android Release requires full trimming, strict linker warnings and generated JSON contracts." />
+    <Error Condition="!Exists('$(EtervaleRuntime)') Or !Exists('$(EtervaleJavaBridge)')"
+           Text="Build the Android native runtime and Java bridge first (Android/tools/build-native.sh or .ps1)." />
+    <Error Condition="'$(EtervaleContentRoot)' == '' Or !Exists('$(EtervaleContentRoot)/Fonts/UI.xnb')"
+           Text="Use Android/tools/build-apk.sh or .ps1 to compile current Content.mgcb before packaging." />
+  </Target>
+</Project>

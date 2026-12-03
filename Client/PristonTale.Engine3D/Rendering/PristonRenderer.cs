@@ -64,6 +64,7 @@ public sealed partial class PristonRenderer : IDisposable
     private readonly PresentationSettings _presentation;
     private readonly PristonSceneTargets _sceneTargets;
     private int _multiSampleCount;
+    private int _sceneScalePercent = 100;
     private readonly List<RenderStageHandle> _stages = [];
     // Rebuilt on residency changes so Draw remains allocation-free.
     private readonly List<RenderBatch> _renderBatches = [];
@@ -217,6 +218,7 @@ public sealed partial class PristonRenderer : IDisposable
         _volumetricLight = settings.VolumetricLight;
         RealisticSky = settings.RealisticSky;
         CloudQuality = settings.CloudQuality;
+        _sceneScalePercent = settings.SceneScalePercent;
         _fullShadowRefresh = true;
         _multiSampleCount = settings.AntiAliasing == AntiAliasingMode.Msaa ? Math.Clamp(settings.MultiSampleCount, 2, ClientSettings.MostMultiSamples) : 0;
         ShadowsEnabled = settings.ShadowsEnabled;
@@ -530,7 +532,7 @@ public sealed partial class PristonRenderer : IDisposable
         // The depth pre-pass pays for itself: the lit pass shades each pixel once and the light tiles get depth bounds.
         var prepass = _multiSampleCount == 0 && DebugView != PristonDebugView.Overdraw;
         // Binding the scene target ends the caller's render pass, so the profiler can reset its timestamps outside one.
-        _sceneTargets.Begin(_multiSampleCount, temporal, prepass);
+        _sceneTargets.Begin(_multiSampleCount, temporal, prepass, _sceneScalePercent);
         Profiler.BeginFrame();
         Profiler.Begin(RenderSection.Frame);
         EnsureBatchLists();
@@ -881,6 +883,8 @@ public sealed partial class PristonRenderer : IDisposable
 
     // Samples of the HDR scene target as created (0 without MSAA).
     public int EffectiveMultiSampleCount => _sceneTargets.EffectiveMultiSampleCount;
+    public int SceneWidth => _sceneTargets.Width;
+    public int SceneHeight => _sceneTargets.Height;
 
     private int _maxLocalLights = PristonShaderLibrary.MaxLocalLightCount;
     // The gameplay colour add (hover and target highlight) becomes a rim of this strength rather than added light.

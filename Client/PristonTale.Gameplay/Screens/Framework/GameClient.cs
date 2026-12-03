@@ -9,6 +9,7 @@ using PristonTale.Gameplay.UI.Rendering;
 using PristonTale.Gameplay.UI;
 using PristonTale.Gameplay.Audio;
 using PristonTale.Gameplay.Localization;
+using PristonTale.Gameplay.UI.Input;
 
 namespace PristonTale.Gameplay.Screens.Framework;
 
@@ -32,10 +33,13 @@ public sealed class GameClient : IDisposable
     private PristonTale.Gameplay.Effects.EffectLibrary _effects;
     private PristonAudioLibrary _audio;
     private readonly PresentationSettings _presentation;
+    private readonly IClientPlatformInput _platformInput;
     private DisplayConfirmation _displayConfirmation;
 
-    public GameClient(GraphicsDevice graphicsDevice, ContentManager content, string assetRoot, string serverAddress, PresentationSettings presentation = null)
+    public GameClient(GraphicsDevice graphicsDevice, ContentManager content, string assetRoot, string serverAddress, PresentationSettings presentation = null,
+        IClientPlatformInput platformInput = null)
     {
+        _platformInput = platformInput;
         _graphicsDevice = graphicsDevice;
         _content = content;
         _assetRoot = assetRoot;
@@ -84,13 +88,14 @@ public sealed class GameClient : IDisposable
             _sky,
             _effects,
             _audio,
-            RenewBackend);
+            RenewBackend) { PlatformInput = _platformInput };
         _displayConfirmation = new DisplayConfirmation(_context);
         // First screen: the opening / authentication scene (the login form overlays it next).
         SetScreen(new OpeningScreen(_context));
     }
 
     public bool HandleEscape() => _screen?.HandleEscape() == true;
+    public ClientRenderMetrics? RenderMetrics => _screen?.RenderMetrics;
 
     // The diagnostics overlay (F9, as the original's debug display): the frame timing and the screen's status, drawn at
     // the top left over everything.
@@ -110,6 +115,10 @@ public sealed class GameClient : IDisposable
         if (_context is not null)
         {
             _context.IsWindowActive = isWindowActive;
+            if (!isWindowActive && _platformInput is not null)
+            {
+                _context.TypedText.Clear();
+            }
         }
 
         _displayConfirmation?.Update();
@@ -156,6 +165,12 @@ public sealed class GameClient : IDisposable
 
     private void SetScreen(GameScreen next)
     {
+        if (_platformInput is not null)
+        {
+            _platformInput.Reset();
+            _context.TypedText.Clear();
+        }
+
         _screen?.Dispose();
         _screen = next;
         _screen.Enter();
@@ -190,6 +205,7 @@ public sealed class GameClient : IDisposable
 
         // GPU resources are released on the game thread. Network/database cleanup runs asynchronously, after the screen's
         // closing work (leaving the world, so the server stores the character) has used the connection.
+        _platformInput?.Reset();
         var screen = _screen;
         screen?.Dispose();
         var closing = screen?.Closing ?? Task.CompletedTask;

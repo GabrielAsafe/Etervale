@@ -85,6 +85,11 @@ float targets. Display limits of the platform (primary monitor only, desktop ref
 
 ## Original and glTF formats
 
+The engine builds [SharpGLTF.Core 1.0.7](../ThirdParty/SharpGLTF.Core/README.md) from source so the same glTF reader
+works with desktop and Android full trimming. Unknown JSON extensions keep their DOM; KTX2 headers use explicit
+little-endian fields and validation diagnostics use the typed schema indexes. The desktop exporter continues to
+reference SharpGLTF.Toolkit 1.0.7; the Core assembly retains its public strong-name identity.
+
 Described in Etervale's terms; the readers of the original formats keep every field, including padding, for round-trip
 checks.
 
@@ -229,9 +234,11 @@ and lamps at full.
 | Post | bloom pyramid (6 levels from half resolution), 8-bit LDR target for FXAA/SMAA, SMAA edges/weights | |
 
 The caller's targets and viewport are captured in `PristonSceneTargets.Begin` and restored by `Compose`, so a scene can
-render into the back buffer or any 8-bit target (portraits, captures). `PristonBoundTargets` saves and restores them,
-and also does so for the fog's sky capture and the target portrait, without allocating: the device copies exactly as
-many bindings as are bound (a Debug build asserts it), so it keeps one array for every count.
+render into the back buffer or any 8-bit target (portraits, captures). `sceneScalePercent` scales the HDR targets and
+scene viewport only for a full back-buffer caller. The sky, pre-pass, motion and effects share that viewport; post
+composition restores the output viewport, keeping HUD and pointer coordinates at the surface size. Off-screen and
+partial-viewport callers retain their sizes. `PristonBoundTargets` saves and restores bindings without allocating:
+the device copies exactly as many bindings as are bound, so it keeps one array for every count.
 
 ## Light model
 
@@ -445,7 +452,8 @@ they took the domes.
   thirds of fine texture contrast; depth tolerance 0.06; motion of skinned actors from the previous bone
   palette (`PristonSkinPalette` keeps the previous pose, stamped per motion frame), of wind and water from the previous
   animation time. Volumetric and AO noise rotate per frame only with TAA.
-- **MSAA:** scene target multisampled (2-4), the back buffer never.
+- **MSAA:** scene target requests 2-4 samples, negotiated against HDR colour and depth support; zero means single-sampled.
+  The back buffer is never multisampled.
 - **FXAA / SMAA 1x:** on the 8-bit display image after the final pass.
 
 ## Diagnostics
@@ -454,7 +462,8 @@ they took the domes.
   changes, dynamic upload bytes, sun shadow update, lamp shadow cube maps redrawn (`L` in the title), shadow draw
   calls. Shown in the window title (`Ctrl+F3`).
 - `Profiler` (`PristonFrameProfiler`): CPU time per `RenderSection`; GPU time from Vulkan timestamps after
-  `EnableGpuTimers` (benchmark only), read back 4 frames later without waiting.
+  `EnableGpuTimers` (benchmark only), read back 4 frames later without waiting. Elapsed timestamps account for
+  the graphics queue's counter width; unsupported queues leave GPU timers unavailable.
 - `LastStreamingStats`: per `StreamingStep` count, total and worst main-thread milliseconds and bytes of the last stage
   upload (`[Stream] upload steps` log line).
 - `--benchmark-render <assets> <content> <report.json> <fieldId> <settings.json> [seconds runs hour orbit [distance

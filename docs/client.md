@@ -34,6 +34,7 @@ rendering internals, skill presentation and VFX data have their own documents (s
 | `Client/PristonTale.Gameplay/Combat/` | `ActorMotionController` (local motion state machine), `AttackInputController` (attack press/release and server reconcile) |
 | [`Client/PristonTale.Gameplay/UI/GameplayHud.cs`](../Client/PristonTale.Gameplay/UI/GameplayHud.cs) | In-game HUD root: windows, state, update and draw order. Partials: `.Input` (keys, click routing by priority, menu buttons and toggles, captures), `.Services` (NPC service windows and their actions, drops from the bag, icons), `.Quests` (dialog, boxes, quest window), `.Parties` (party window, request box, buttons under a player's portrait), `.PersonalShops`, `.Messages` (completed requests to the chat or the notice strip), `.HelpPet` (what the helper pet speaks of), `.Help` (the help window, the level guide and its switch) |
 | `Client/PristonTale.Gameplay/UI/` (root) | `HudLayout` (800x600 design space), `LoginPanel`/`LoginLayout`/`TextInputField`, `DisplayConfirmation` |
+| `Client/PristonTale.Gameplay/UI/Rendering/HudAtlas.cs` | Atlas manifest reader with generated metadata (`HudAtlasJsonContext`); required constructor members and unknown-member checks; staged texture upload |
 | `Client/PristonTale.Gameplay/UI/Widgets/` | Bottom bar, status window, skill tree and sockets, minimap, target frame and combat history (`HudCombat`), 3D target portrait, NPC dialog, settings panel, system menu, notices |
 | `Client/PristonTale.Gameplay/UI/Chat/` | Chat window, tabs, input line and speech bubbles (see [chat-and-gm.md](chat-and-gm.md)) |
 | `Client/PristonTale.Gameplay/UI/Help/` | The help window and the game guide: `HudHelpWindow` (help, guide list, guide page), `LevelGuideBook` (the guide's data), `HudLevelGuide` (the level guide's notice and summary), `HudHelpArt` |
@@ -420,6 +421,9 @@ master, a message box) holds the player: `GameScene.MovementLocked` stops a walk
 Keys are polled with `Keyboard.GetState()` and edge-detected against the previous frame per consumer. Typed characters
 come from the window's text input (`Game1` to `GameClient.TypeCharacter` to `ScreenContext.TypedText`) and reach
 `TextInputField` on the login and name forms and the chat input line.
+An Android host supplies `IClientPlatformInput` on the game thread. `TouchPointer` adapts one direct contact to the
+existing pointer consumers, preserving down/up edges and drawable coordinates. Screen changes discard queued touches
+and text. Login fields explicitly request the native keyboard when tapped; a desktop host has no platform adapter.
 
 ## HUD and windows
 

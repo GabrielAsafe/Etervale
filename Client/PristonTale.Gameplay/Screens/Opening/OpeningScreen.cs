@@ -57,8 +57,17 @@ public sealed class OpeningScreen : GameScreen
 
         if (!_loginRevealed)
         {
-            if (AnyKeyPressed(keyboard, _lastKeyboard) || _cinematic.IsOver)
+            var platformInput = Context.PlatformInput;
+            var tapped = platformInput is not null && Context.IsWindowActive && Mouse.GetState().LeftButton == ButtonState.Pressed;
+            if (AnyKeyPressed(keyboard, _lastKeyboard) || _cinematic.IsOver || tapped)
+            {
                 _loginRevealed = true;
+                if (platformInput is not null)
+                {
+                    platformInput.Reset();
+                    Context.TypedText.Clear();
+                }
+            }
         }
         else if (_loginController.Update(keyboard, _lastKeyboard, dt) == OpeningLoginController.LoginResult.Succeeded)
         {

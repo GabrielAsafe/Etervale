@@ -81,6 +81,37 @@ dotnet build tools/PristonTale.WorldImport/PristonTale.WorldImport.csproj -c Rel
 build compiles its shaders with the fork's effect processor (`monogame/pipeline`), which the solution builds first. The
 standalone importer build is explicit because its Release output must be available for the `--no-build` commands below.
 
+### Android native runtime and Java bridge
+
+Install Android SDK platform 36, NDK 27.2.12479018, JDK 21, CMake, Git and Python 3.10 or later. The build is separate
+from the desktop solution. Pass the installed SDK, NDK and JDK directories explicitly:
+
+```bash
+bash Android/tools/build-native.sh --sdk /path/to/sdk --ndk /path/to/ndk --jdk /path/to/jdk
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File Android/tools/build-native.ps1 --sdk C:/sdk --ndk C:/ndk --jdk C:/jdk
+```
+
+Add `--diagnostic` for a separate validation-enabled native library. See [docs/android.md](docs/android.md) for the
+build contract and output paths. These commands produce the native runtime and Java archive, not an APK.
+
+To package the shared client for Android, install the .NET Android workload and Android SDK build-tools 36.0.0,
+then run:
+
+```bash
+bash Android/tools/build-apk.sh --sdk /path/to/sdk --ndk /path/to/ndk --jdk /path/to/jdk
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File Android/tools/build-apk.ps1 --sdk C:/sdk --ndk C:/ndk --jdk C:/jdk
+```
+
+The tool defaults to Debug; add `--configuration Release` for a full-trimmed build. It produces a verified integration
+APK under `Android/build/apk/` without installing it. Both configurations use development signing, not a distribution
+certificate. The game data is not packaged. Device lifecycle requires separate validation.
+
 ## Screenshots
 
 <img width="1920" height="1033" alt="image" src="https://github.com/user-attachments/assets/d5978f70-be44-4e95-92c7-7af454e220f0" />

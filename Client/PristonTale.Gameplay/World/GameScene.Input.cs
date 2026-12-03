@@ -32,6 +32,60 @@ namespace PristonTale.Gameplay.World;
 // The local player's input: moving, picking loot and targets, approaching NPCs and the attack it shows.
 public sealed partial class GameScene
 {
+    internal bool MobileControls { get; set; }
+    internal Vector2 MobileMove { get; set; }
+    internal Vector2 MobileOrbit { get; set; }
+    private bool _mobileMoving;
+
+    private void UpdateMobileMovement(MouseState mouse)
+    {
+        if (!MobileControls)
+        {
+            return;
+        }
+
+        var input = MobileMove;
+        var wanted = input.LengthSquared() > 0.0001f && CameraInputEnabled && !MovementLocked && !KeyboardCaptured
+            && !SelfCasting && !SelfStunned && !_selfAttacking && !_playerController.LocomotionFrozen && _pendingCast is null
+            && mouse.LeftButton == ButtonState.Released && mouse.RightButton == ButtonState.Released;
+        if (!wanted)
+        {
+            // Run before ordinary mouse input, so it can establish a new destination in the same frame.
+            if (_mobileMoving)
+            {
+                _mobileMoving = false;
+                if (_attackInput.TargetId == 0 && _npcTargetId == 0 && _pendingCast is null)
+                {
+                    StopPredictedMovement();
+                    _reports.Request();
+                }
+            }
+            return;
+        }
+
+        var forward = new Vector2(_camera.FlatForward.X, _camera.FlatForward.Z);
+        if (forward.LengthSquared() < 0.0001f)
+        {
+            return;
+        }
+        forward.Normalize();
+        var direction = forward * input.Y + new Vector2(-forward.Y, forward.X) * input.X;
+        direction.Normalize();
+        if (!_mobileMoving)
+        {
+            EndSkillTrace();
+            CancelPendingCast();
+            ClearAttackTarget();
+            _lootInteraction?.Cancel();
+            _holdCursorMovement = false;
+            _followCursor = false;
+            _reports.Request();
+        }
+        _mobileMoving = true;
+        _moveTarget = _playerBody.PlanarPosition + direction * Math.Max(PlayerRadius * 4f, MovementSpeed(_runMode) * 0.25f);
+        _hasMoveTarget = true;
+    }
+
     private void UpdatePlayerInput(GameTime gameTime)
     {
         if (_renderer == null || _activeField == null || _camera == null || _playerBody == null)
@@ -42,12 +96,14 @@ public sealed partial class GameScene
         var mouse = Mouse.GetState();
         if (_pendingWarp is not null)
         {
+            _mobileMoving = false;
             _lastMouseState = mouse;
             return;
         }
 
         if (_playerController.IsDead)
         {
+            _mobileMoving = false;
             _lastMouseState = mouse;
             return;
         }
@@ -64,6 +120,8 @@ public sealed partial class GameScene
         {
             _holdCursorMovement = false;
         }
+
+        UpdateMobileMovement(mouse);
 
         if (!WorldClicksBlocked && RightAttackEnabled && mouse.RightButton == ButtonState.Pressed
             && _lastMouseState.RightButton == ButtonState.Released && TryPickAttackTarget(mouse, rightButton: true))

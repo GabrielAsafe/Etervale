@@ -31,9 +31,23 @@ internal sealed class OpeningLoginController : IDisposable
     public LoginResult Update(in KeyboardState keyboard, in KeyboardState lastKeyboard, float dt)
     {
         var typed = _context.TypedText.Drain();
-        if (_phase == Phase.Login && _login.Update(keyboard, lastKeyboard, typed, dt, _context.GraphicsDevice.Viewport) == LoginIntent.SubmitLogin)
+        var platformInput = _context.PlatformInput;
+        if (_phase == Phase.Login && (platformInput is null || _context.IsWindowActive))
         {
-            BeginLogin();
+            var intent = _login.Update(keyboard, lastKeyboard, typed, dt, _context.GraphicsDevice.Viewport);
+            if (_login.TextFieldPressed)
+            {
+                platformInput?.ShowTextInput();
+            }
+            else if (!_login.TextFieldFocused)
+            {
+                platformInput?.HideTextInput();
+            }
+
+            if (intent == LoginIntent.SubmitLogin)
+            {
+                BeginLogin();
+            }
         }
 
         return _phase == Phase.Authenticating ? PollLogin() : LoginResult.None;
@@ -47,6 +61,7 @@ internal sealed class OpeningLoginController : IDisposable
             return;
         }
 
+        _context.PlatformInput?.HideTextInput();
         _audio.Play(LoginCue.Login);
         _login.Status = "Connecting…";
         _login.InputEnabled = false;
@@ -88,6 +103,7 @@ internal sealed class OpeningLoginController : IDisposable
 
     public void Dispose()
     {
+        _context.PlatformInput?.HideTextInput();
         _loginCts?.Cancel();
         _loginCts?.Dispose();
         if (_loginTask is not null)

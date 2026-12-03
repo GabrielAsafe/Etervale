@@ -553,9 +553,14 @@ public sealed partial class GameplayHud : IDisposable
 
         var typing = boxTyping || _chat.KeyboardCaptured;
         _inventory.SidesLocked = _warehouse.IsOpen && (_inventory.Dragging != Guid.Empty || _warehouse.Dragging != Guid.Empty);
+        var mobileShortcuts = _context.PlatformInput?.Sticks.TakeShortcuts() ?? default;
         if (!typing)
         {
             UpdateKeys(keyboard);
+            if (mobileShortcuts != default && !clicked && _context.IsWindowActive && MobileSticksAllowed)
+            {
+                ApplyMobileShortcuts(mobileShortcuts);
+            }
         }
 
         var workLocked = _services.Pending || _settingsOpen || ModalOpen;
@@ -635,6 +640,9 @@ public sealed partial class GameplayHud : IDisposable
     // As in the original, the player stands still while it deals with an NPC (its dialog, a service window, the skill
     // master) or a modal: a click into the world neither walks nor acts, and a walk in progress stops.
     public bool HoldsPlayer => ModalOpen || ServiceWindowOpen(blockingOnly: false) || _skillMaster != 0 || _personalShop.Selling;
+
+    internal bool MobileSticksAllowed => !HoldsPlayer && !SideWindowOpen && !_systemMenu && !_settingsOpen
+        && !KeyboardCaptured && !PlayerDead && _inventory.Dragging == Guid.Empty && _warehouse.Dragging == Guid.Empty;
 
     private bool MinimapShown => _mapVisible && !World.MapHidden;
 

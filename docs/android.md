@@ -1,0 +1,122 @@
+# Android platform
+
+The Android runtime builds the same MonoGame Vulkan sources as desktop, linked with SDL2 and FAudio for ARM64.
+The Java SDL activity supplies the Android surface. The managed host owns the game loop and orientation.
+The managed project compiles the shared client; its Android host supplies storage paths and packaged XNB streams.
+
+## Read this when
+
+- Building the native Android runtime or changing SDL Java, JNI or Android surface handling.
+- Checking Android native dependency pins, ABI or load-segment alignment.
+
+## Code map
+
+| Path | Role |
+|---|---|
+| `Android/EtervaleNativeRuntime/CMakeLists.txt` | ARM64 native build of the shared runtime |
+| `Android/tools/build_native.py` | Portable build, dependency preparation and ELF/Java validation |
+| `Android/EtervaleSDL2Java/SDLActivity.edits.json` | Exact edits for managed-loop and lifecycle ownership |
+| `Android/EtervaleSDL2Java/src/org/libsdl/app/EtervaleSDLActivity.java` | Native library selection, surface readiness and immersive display |
+| `Android/EtervaleAndroidGame/` | Android application project, activity and APK content provider |
+| `Android/tools/build_apk.py` | Fresh DesktopVK content build, Debug/Release APK packaging and archive validation |
+| `monogame/runtime/externals.txt` | Native dependency pins and licence information |
+
+## Build contract
+
+The build takes explicit Android SDK, NDK and JDK directories. It uses NDK 27.2.12479018, native API 26,
+SDK platform 36, JDK 21 (Java 11 bytecode), CMake, Git and Python 3.10 or later. ARM64 is the supported build target.
+The desktop solution does not require the Android SDK or workload. See the [README](../README.md#build) for commands.
+
+SDL2 and FAudio are obtained at the revisions in `externals.txt`. Existing desktop dependency Git objects can be reused;
+checked-out desktop sources and their build products are not modified. The build applies the official dependency patches
+in isolated checkouts. It compiles the Java sources from that same pinned SDL2 checkout, verifies their blob identities,
+and applies exact managed-loop and lifecycle edits only to the generated Java copy. The resulting activity must match its expected
+blob identity before compilation. SDL's licence stays with the pinned dependency.
+The subclass loads `mgruntime`, not a second SDL shared library. `ManagedSession` owns a UI-thread reservation for
+one SDL activity and one managed game worker. The activity must attach to that reservation, reach SDL's resumed state,
+and have a valid surface before the worker starts. An orphan or duplicate activity cannot initialize SDL.
+
+The Java bridge passes pause/resume notifications to SDL while the managed worker is active. Back and activity
+destruction request managed shutdown and wake a paused SDL event pump; the game consumes the request on its own
+thread. If the activity is destroyed during shutdown, native activity cleanup is deferred until the worker disposes
+the game. The UI thread does not join the game thread. The reservation prevents overlapping native sessions.
+The runtime recreates the Vulkan surface from the current Android native window on WSI invalidation, even when the SDL
+window is unchanged. Acquisition uses finite waits and a bounded active retry budget, with SDL lifecycle pumping
+outside the GPU locks. The managed host closes the session and reports an error if no drawable image can be acquired;
+reopening from the launcher is the fallback. See [issue 036](../monogame/issues/036-android-wsi-recovery.md).
+Device validation of background/resume and surface replacement remains required.
+
+`AndroidClientInput` drains the existing direct-touch bridge on the game thread and maps normalized coordinates to
+backbuffer pixels. The single primary contact drives the existing pointer consumers; secondary contacts are not
+promoted to pointer presses. Resize, focus loss and screen transitions cancel pending pointer input. Tapping the
+opening cinematic reveals the login form; tapping a login field requests SDL text input and leaving login hides it.
+In gameplay, two sticks claim independent contacts before pointer routing. The movement stick supplies camera-relative
+destinations to the existing movement, collision and reporting path; the camera stick uses the existing orbit bounds.
+Menus, chat, modal windows, focus loss and resize cancel stick ownership and any unsaved layout edit.
+The shortcut bar uses the same drawable-pixel bounds for drawing and hit testing. It offers the three potion belt
+slots, run/walk, inventory, skills, status, quest, party and system menu through the existing HUD commands. A contact
+is owned until release, and duplicate actions in one frame are coalesced. The shortcuts do not synthesize keyboard
+or mouse presses. Edit moves the left and right control groups independently; Save accepts the normalized offsets,
+Reset restores the default layout in the editor, and Cancel discards changes. The settings store saves accepted
+layouts asynchronously. Gfx opens Settings; its quality row applies the explicit mobile presets in
+[client-settings.md](client-settings.md). Perf toggles bounded, opt-in performance samples in Release and Debug.
+See [Android tests and telemetry](../tests/android/README.md) for collection, privacy and limitations.
+Pinch gestures, combat buttons and other IME fields require further integration. Physical touch checks are required.
+
+The native binary and Java archive are published only after both build and validation steps succeed. For Java-only
+changes, pass `--java-only` to rebuild the archive and update its recorded hash against the verified existing ordinary
+runtime; do not use this option after native source changes. The ordinary runtime
+is `monogame/runtime/bin/android-arm64/libmgruntime.so`; diagnostic builds are written separately to
+`Android/build/diagnostic/libmgruntime.so`. The Java archive is `Android/EtervaleSDL2Java/sdl2-android.jar`.
+The build record in `Android/build/` contains the dependency revisions, toolchain versions, output hashes and ELF checks.
+These are generated files, not tracked source. The build verifies AArch64, 16 KiB ELF load segments, native dependency
+names and the required interop exports; those checks do not verify APK ZIP alignment or device behavior.
+
+## Managed project and package
+
+`EtervaleAndroidGame` targets `net10.0-android36.0`, ARM64 and API 26 or later. It compiles the official `Game1`
+and display sources and references Gameplay; it does not reference the desktop executable or start a separate SDL loop.
+The project is outside the desktop solution. Its host opens the SDL activity, checks readiness, and starts the game on
+one managed thread with explicit settings and asset paths. The host sets `PresentationSettings.SurfaceOwnedDisplay`:
+SDL supplies the initial window extent, and the shared presentation controller does not apply or save desktop window
+geometry on Android. VSync uses the current back-buffer extent; the HUD omits the four desktop display rows.
+Surface replacement, backgrounding, repeated sessions and shutdown require device verification. The host is not a full
+launcher or local server host.
+
+The package tool requires the ordinary runtime and Java hashes from the native build record. It builds the official
+MGCB plugin, compiles `Content.mgcb` into a fresh directory, checks the complete output set and packages those XNBs.
+The app reads the packaged XNBs through `TitleContainer.ContentProvider`. It uses registered reader factories, including
+for SpriteFont's closed generic readers. The reflection fallback is disabled
+(see [issue 035](../monogame/issues/035-xnb-reader-factories.md)). Raw game data remains external in the app's
+files directory (`assets/`); the tool does not copy, install or overwrite game data. Client translation file routing
+and the in-world mobile controls require managed platform integration.
+
+Both APK configurations use the application ID `com.etervale.game`. The build verifies the APK signature, package identity,
+minimum API, XNB hashes, duplicate entries and all native libraries: ARM64 ELF load alignment and uncompressed ZIP
+data offsets aligned to 16 KiB. It also checks native runtime exports and rejects separately packaged SDL2/FAudio.
+The package tool defaults to Debug; pass `--configuration Release` for full trimming. Release treats individual linker
+warnings as errors and disables reflection-based JSON serialization. SharpGLTF.Core is built from the vendored
+source (see [rendering.md](rendering.md)). Release packaging rejects a debuggable manifest. The APK and its hash
+inventory are published only after validation. Debug and Release outputs and records are separate. Both use the SDK's
+local development signing key, not a distribution certificate; neither is installed by the tool.
+
+## Verification
+
+Run `python3 -B -m unittest discover -s Android/tools/tests` (or `py -3 -B -m unittest discover -s Android/tools/tests`
+on Windows) for the package validator regression cases. To test the Java reservation and teardown state machine
+without an Android device, run:
+
+```bash
+python3 -B Android/tools/test_managed_session.py --jdk /path/to/jdk
+```
+
+Build the ordinary runtime and, with `--diagnostic`, the validation-enabled runtime. The latter requires a packaged
+validation layer when it runs (see [issue 033](../monogame/issues/033-android-validation.md)). The native build does not produce
+an APK. Run the package tool separately to build and validate a Debug or Release APK. Neither tool installs an app or copies raw assets.
+On a device, test the actual native window size, orientation, focus, touch, IME, background/resume and shutdown before
+accepting the platform. Keep the desktop runtime validation independent of the Android SDK.
+
+## Related
+
+- [MonoGame runtime](../monogame/runtime/README.md)
+- [Client](client.md), [rendering](rendering.md), [testing](testing.md)
