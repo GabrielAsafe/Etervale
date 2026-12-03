@@ -38,6 +38,11 @@ the in-game Settings panel, and how a change reaches the display, the renderer a
   settings in a per-user profile folder. `PristonTale --settings PATH` uses another file (`Client/PristonTale/Program.cs`).
   A missing file is created with every key at its default.
 - JSON: camelCase property names, case-sensitive, indented on save. Enums are written and read by name.
+  `ClientSettingsJsonContext` supplies generated metadata for load and save; missing fields are supplemented from
+  a default `ClientSettings` before deserialization. Explicit values and the strict unknown-member check are preserved.
+- The Android host owns the surface extent and orientation. It retains desktop window preferences without applying
+  or updating them from surface resize events. Its settings panel starts at VSync; scene quality and audio settings
+  use the same contracts and save path as desktop. Desktop display previews and confirmation remain unchanged.
 - Load (`ClientSettingsStore.Load`, on the main thread before the window is created):
   - no file: defaults, and the defaults are queued for saving;
   - `version` other than 1, malformed JSON, `null`, or **any unknown property** (`UnmappedMemberHandling.Disallow`, so a
@@ -83,11 +88,20 @@ renderer through `PresentationSettings.ApplyRendering` and apply at once.
 
 ### Rendering
 
+`sceneScalePercent` (int, default 100; 25, 50, 75 or 100) scales the full back-buffer HDR scene, not the output or HUD.
+Selecting a preset in Android Settings uses `MobileGraphicsPolicy`: Low sets 50%, 30 FPS, classic sky, no weather,
+shadows, IBL, automatic exposure or colour grade; Medium sets 75%, 60 FPS, classic sky and no IBL; High and Ultra
+set 100%, 60 FPS and the physical sky. Other preset fields come from `WithQuality`. A saved file is not changed
+until the user selects a preset. The desktop preset path is unchanged. Individual fields remain editable.
+`mobileLeftX`, `mobileLeftY`, `mobileRightX`, `mobileRightY` (finite floats, default 0, clamped to -1..1) move the
+control groups relative to the short side of the viewport, further clamped to each group's screen area.
+`performanceTelemetry` (bool, default false) enables numeric Android frame samples; the Perf shortcut toggles it.
+
 | Field | Type, default | Valid values (else default) | Panel | Effect |
 |---|---|---|---|---|
 | `quality` | `High` (default), `Low`, `Medium`, `Ultra`, `Custom` | defined enum | yes (Graphics quality) | Label of the preset the fields came from. The panel applies a preset with `WithQuality`; editing any preset field in the panel sets `Custom`. Loading a file never applies a preset. |
 | `antiAliasing` | `Taa` (default), `Off`, `Fxaa`, `Smaa`, `Msaa` | defined enum | yes | `Taa`: jittered projection, motion vectors (skinned actors from their previous pose), history resolve. `Msaa`: multisampled HDR scene, no depth pre-pass. `Fxaa`/`Smaa`: 1x filter on the 8-bit display image. |
-| `multiSampleCount` | int, `4` | 0, 2, 4, 8 | label only | Samples of the HDR scene with `antiAliasing` `Msaa` only; the renderer clamps to 2-4 (`PristonRenderer.ApplyQuality`). Also a Display field: a change goes through confirmation. |
+| `multiSampleCount` | int, `4` | 0, 2, 4, 8 | label only | Samples of the HDR scene with `antiAliasing` `Msaa` only; the renderer clamps to 2-4 (`PristonRenderer.ApplyQuality`) and the scene target selects a supported count or zero. Also a Display field: a change goes through confirmation. |
 | `autoExposure` | bool, `true` | | | GPU histogram and adaptation; `false` holds the light model's incident reading. |
 | `exposureCompensation` | float stops, `0` | finite, -3 to 3 | | Added to the automatic or fixed exposure. |
 | `tonemapper` | `PbrNeutral` (default), `AgX`, `Aces` | defined enum | | Display transform of the final pass. |
