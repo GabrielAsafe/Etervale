@@ -95,6 +95,8 @@ git diff --check
 - `--filter <text>` keeps only cases whose name contains the text (ordinal, case-insensitive).
 - Probes run through `dotnet run ... -- <flag> ...` or directly as
   `dotnet tests/PristonTale.Tests/bin/Release/net10.0/PristonTale.Tests.dll <flag> ...` (used below for GPU probes).
+- The [Android ADB suite](../tests/android/README.md) collects opt-in frame samples and device memory/thermal metrics
+  from an installed game. The passive runner and explicit rotation scenario do not install or modify game data.
 
 ### Registration and execution model
 
