@@ -28,7 +28,9 @@
 #include <deque>
 #include <vector>
 #include <thread>
+#include <chrono>
 #include <string>
+#include <cstdlib>
 
 #define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
 #define VULKAN_HPP_NO_EXCEPTIONS
@@ -64,6 +66,27 @@
 #include <SDL_events.h>
 #endif
 
+#if defined(__ANDROID__)
+#include <android/log.h>
+#include <android/native_window.h>
+// SDL2 is linked statically at the pinned revision. These guard SDL's native-window pointer against the UI thread.
+extern "C" void Android_ActivityMutex_Lock(void);
+extern "C" void Android_ActivityMutex_Unlock(void);
+#endif
+
+#if defined(__ANDROID__) && defined(ETERVALE_VK_VALIDATION)
+static VKAPI_ATTR VkBool32 VKAPI_CALL MGVK_AndroidValidationCallback(
+    VkDebugUtilsMessageSeverityFlagBitsEXT severity, VkDebugUtilsMessageTypeFlagsEXT,
+    const VkDebugUtilsMessengerCallbackDataEXT* data, void*)
+{
+    const int priority = severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT ? ANDROID_LOG_ERROR : ANDROID_LOG_WARN;
+    __android_log_print(priority, "ETERVALE_VK_VALIDATION", "%s: %s",
+        data && data->pMessageIdName ? data->pMessageIdName : "validation",
+        data && data->pMessage ? data->pMessage : "(no message)");
+    return VK_FALSE;
+}
+#endif
+
 #ifdef _WIN32
 #define NOMINMAX
 #include <Windows.h>
@@ -81,6 +104,48 @@
 		fprintf(stderr, "Fatal : VkResult is %x in %s:%d", _vkr, __FILE__, __LINE__);	\
 		assert(_vkr == VK_SUCCESS);														\
 	}																					\
+}
+
+// A failed wait or submission does not establish GPU completion.
+static void MGVK_RequireCompletion(VkResult result, const char* operation)
+{
+	if (result == VK_SUCCESS)
+	{
+		return;
+	}
+
+#if defined(__ANDROID__)
+    __android_log_print(ANDROID_LOG_ERROR, "ETERVALE_VK", "%s failed: %d", operation, (int)result);
+#endif
+	fprintf(stderr, "Fatal Vulkan operation failure: %s (VkResult=%d)\n", operation, (int)result);
+	fflush(stderr);
+	std::abort();
+}
+
+// Etervale fork (issue 030): some Android drivers return VK_TIMEOUT before a submitted fence completes.
+// A timeout is not completion; wait on the same fence, with a bounded retry budget on Android.
+static void MGVK_WaitForCompletedFence(VkDevice device, VkFence fence)
+{
+#if defined(__ANDROID__)
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    bool retried = false;
+    for (;;)
+    {
+        const VkResult result = vkWaitForFences(device, 1, &fence, VK_TRUE, 1000000000ULL);
+        if (result == VK_SUCCESS)
+            return;
+        if (result != VK_TIMEOUT || std::chrono::steady_clock::now() >= deadline)
+            MGVK_RequireCompletion(result, "vkWaitForFences");
+        if (!retried)
+        {
+            __android_log_print(ANDROID_LOG_WARN, "ETERVALE_VK", "Fence timeout; retrying the same fence");
+            retried = true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+#else
+    MGVK_RequireCompletion(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+#endif
 }
 
 // Makes sense for 2026.
@@ -351,6 +416,7 @@ struct MGG_GraphicsDevice
 
 	std::recursive_mutex queueMutex;
 	uint32_t graphicsQueueFamily = 0;
+	uint32_t timestampValidBits = 0;
 	VkQueue queue = VK_NULL_HANDLE;
 	VkCommandPool cmdPool = VK_NULL_HANDLE;
 
@@ -364,6 +430,11 @@ struct MGG_GraphicsDevice
 	FrameCounter frameIndex = 0;
 	FrameCounter freeFrames = 0;
 	FrameCounter swapchainCount = 0;
+#if defined(__ANDROID__)
+    bool androidFrameReady = false;
+    bool androidRecreatePending = false;
+    ANativeWindow* androidNativeWindow = nullptr; // Identity only; the live VkSurfaceKHR owns its reference.
+#endif
 
 	std::vector<MGVK_Frame> frames;
 	std::vector<MGVK_Swapchain> swapchains;
@@ -460,6 +531,7 @@ struct MGG_GraphicsDevice
 	std::queue<MGG_RasterizerState*> destroyRasterizerStates;
 	std::queue<MGG_DepthStencilState*> destroyDepthStencilStates;
 	std::queue<MGG_SamplerState*> destroySamplers;
+	std::queue<MGG_Shader*> destroyShaders;
 
 	MGG_Buffer* discarded = nullptr;
 	MGG_Buffer* pending = nullptr;
@@ -485,6 +557,7 @@ struct MGG_GraphicsDevice
 
 struct MGG_Texture
 {
+	FrameCounter retiredFrame = 0;
 	FrameCounter writeFrame = -1;
 	FrameCounter frame = 0;
 	// Etervale fork: the frame whose command buffer holds an upload into this texture (MGG_Texture_SetData), -1 if none.
@@ -557,6 +630,7 @@ struct MGVK_InputLocation
 
 struct MGG_Shader
 {
+	FrameCounter retiredFrame = 0;
 	uint32_t id;
 
 	MGShaderStage stage;
@@ -587,7 +661,7 @@ struct MGG_Shader
 	VkPipeline computePipeline;
 
 	VkDescriptorPoolCreateInfo* poolInfo;
-	VkDescriptorPool pool;
+	std::vector<VkDescriptorPool> descriptorPools;
 
 	std::queue<MGVK_DescriptorInfo*> freeSets;
 	std::multimap<uint32_t, MGVK_DescriptorInfo*> usedSets;   // Etervale fork: hash → sets, key compared in full
@@ -636,6 +710,7 @@ struct MGG_RasterizerState
 
 struct MGG_SamplerState
 {
+	FrameCounter retiredFrame = 0;
 	uint64_t id;
 	VkSampler sampler;
 	MGG_SamplerState_Info info;
@@ -663,10 +738,11 @@ static void MGVK_BufferCopyAndFlush(MGG_GraphicsDevice* device, MGG_Buffer* buff
 static MGG_Buffer* MGVK_Buffer_Create(MGG_GraphicsDevice* device, MGBufferType type, mgint sizeInBytes, bool no_push);
 static void MGVK_DestroyPipelines(MGG_GraphicsDevice* device, std::function<bool(const MGVK_PipelineState&)> compare);
 static void MGVK_DestroyFrameResources(MGG_GraphicsDevice* device, FrameCounter currentFrame, mgbyte free_all);
+static void MGVK_DestroyRetiredShaders(MGG_GraphicsDevice* device, FrameCounter currentFrame, bool freeAll);
 static void MGVK_UpdateRenderPass(MGG_GraphicsDevice* device, FrameCounter currentFrame, VkCommandBuffer commandBuffer);
 static VkCommandBuffer MGVK_BeginNewCommandBuffer(MGG_GraphicsDevice* device, VkCommandPool pool = VK_NULL_HANDLE);
 static void MGVK_ExecuteAndFreeCommandBuffer(MGG_GraphicsDevice* device, VkCommandBuffer commandBuffer, VkCommandPool pool = VK_NULL_HANDLE);
-static void MGVK_ProcessDescriptorCaches(MGG_GraphicsDevice* device, FrameCounter currentFrame);
+static void MGVK_ProcessDescriptorCaches(MGG_GraphicsDevice* device, FrameCounter currentFrame, bool freeAll = false);
 static void MGVK_CmdTransitionImageLayout(
 	VkCommandBuffer cmd,
 	VkImage image,
@@ -678,7 +754,7 @@ static void MGVK_CmdTransitionImageLayout(
 	uint32_t baseArrayLayer = 0,
 	uint32_t layerCount = 1);
 static void MGVK_FlushCommands(MGG_GraphicsDevice* device, MGVK_Frame& frame);
-static void MGVK_PrepareFrame(MGG_GraphicsDevice* device);
+static bool MGVK_PrepareFrame(MGG_GraphicsDevice* device);
 static void MGVK_CleanupPendingTransfers(MGG_GraphicsDevice* device);
 static void MGVK_WaitPendingTransfers(MGG_GraphicsDevice* device, MGG_Texture* texture);
 static void MGVK_RecordFrameCapture(MGG_GraphicsDevice* device, MGVK_Frame& frame, size_t slot);
@@ -894,10 +970,14 @@ static VkImageCreateFlags ToVkImageCreateFlags(MGTextureType type)
 {
 	switch (type)
 	{
+	case MGTextureType::_2D:
+	case MGTextureType::_3D:
+		return 0;
 	case MGTextureType::Cube:
 		return VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+	default:
+		MGVK_UNREACHABLE();
 	}
-	return 0;
 }
 
 static VkImageAspectFlags DetermineAspectMask(VkFormat format)
@@ -1097,6 +1177,67 @@ MGG_GraphicsSystem* MGG_GraphicsSystem_Create()
 			printf("Validation layers aren't supported (you might want to install the Vulkan SDK to support them).\n");
 	}
 
+#if defined(__ANDROID__) && defined(ETERVALE_VK_VALIDATION)
+    // Etervale fork (issue 033): explicit validation build, including synchronization validation.
+    const char* validationLayer = "VK_LAYER_KHRONOS_validation";
+    if (!AreValidationLayersSupported())
+    {
+        __android_log_print(ANDROID_LOG_ERROR, "ETERVALE_VK_VALIDATION", "Validation layer unavailable");
+        return nullptr;
+    }
+    if (std::none_of(enabledLayers.begin(), enabledLayers.end(), [validationLayer](const char* name) { return strcmp(name, validationLayer) == 0; }))
+        enabledLayers.push_back(validationLayer);
+
+    uint32_t extensionCount = 0;
+    if (vkEnumerateInstanceExtensionProperties(validationLayer, &extensionCount, nullptr) != VK_SUCCESS)
+        return nullptr;
+    std::vector<VkExtensionProperties> layerExtensions(extensionCount);
+    if (vkEnumerateInstanceExtensionProperties(validationLayer, &extensionCount, layerExtensions.data()) != VK_SUCCESS)
+        return nullptr;
+    layerExtensions.resize(extensionCount);
+    const auto enableExtension = [&](const char* name)
+    {
+        if (!SupportsExtension(supportedInstanceExtensions, name) && !SupportsExtension(layerExtensions, name))
+            return false;
+        if (std::none_of(instanceExtensions.begin(), instanceExtensions.end(), [name](const char* existing) { return strcmp(existing, name) == 0; }))
+            instanceExtensions.push_back(name);
+        return true;
+    };
+    if (!enableExtension(VK_EXT_DEBUG_UTILS_EXTENSION_NAME))
+    {
+        __android_log_print(ANDROID_LOG_ERROR, "ETERVALE_VK_VALIDATION", "Debug utils unavailable");
+        return nullptr;
+    }
+    VkDebugUtilsMessengerCreateInfoEXT messengerInfo = { VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT };
+    messengerInfo.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+    messengerInfo.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+    messengerInfo.pfnUserCallback = MGVK_AndroidValidationCallback;
+
+    const void* validationChain = nullptr;
+#if defined(VK_EXT_layer_settings)
+    const VkBool32 syncEnabled = VK_TRUE;
+    const VkLayerSettingEXT syncSetting = { validationLayer, "validate_sync", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &syncEnabled };
+    VkLayerSettingsCreateInfoEXT settings = { VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT };
+    settings.pNext = &messengerInfo;
+    settings.settingCount = 1;
+    settings.pSettings = &syncSetting;
+    if (enableExtension(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME))
+        validationChain = &settings;
+#endif
+    const VkValidationFeatureEnableEXT syncFeature = VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT;
+    VkValidationFeaturesEXT features = { VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT };
+    features.pNext = &messengerInfo;
+    features.enabledValidationFeatureCount = 1;
+    features.pEnabledValidationFeatures = &syncFeature;
+    if (!validationChain && enableExtension(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME))
+        validationChain = &features;
+    if (!validationChain)
+    {
+        __android_log_print(ANDROID_LOG_ERROR, "ETERVALE_VK_VALIDATION", "Synchronization validation unavailable");
+        return nullptr;
+    }
+#endif
+
 	VkInstanceCreateInfo instance_create_info = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
 	instance_create_info.pApplicationInfo = &app_info;
 	instance_create_info.enabledExtensionCount = instanceExtensions.size();
@@ -1104,6 +1245,9 @@ MGG_GraphicsSystem* MGG_GraphicsSystem_Create()
 	instance_create_info.enabledLayerCount = enabledLayers.size();
 	instance_create_info.ppEnabledLayerNames = enabledLayers.data();
 	instance_create_info.pNext = nullptr;
+#if defined(__ANDROID__) && defined(ETERVALE_VK_VALIDATION)
+    instance_create_info.pNext = validationChain;
+#endif
 
 	VkInstance instance = VK_NULL_HANDLE;
 
@@ -1118,7 +1262,22 @@ MGG_GraphicsSystem* MGG_GraphicsSystem_Create()
 	volkLoadInstance(instance);
 #endif
 
+#if defined(__ANDROID__) && defined(ETERVALE_VK_VALIDATION)
+    VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
+    if (!vkCreateDebugUtilsMessengerEXT || !vkDestroyDebugUtilsMessengerEXT ||
+        vkCreateDebugUtilsMessengerEXT(instance, &messengerInfo, nullptr, &messenger) != VK_SUCCESS)
+    {
+        __android_log_print(ANDROID_LOG_ERROR, "ETERVALE_VK_VALIDATION", "Debug messenger creation failed");
+        vkDestroyInstance(instance, nullptr);
+        return nullptr;
+    }
+    __android_log_print(ANDROID_LOG_INFO, "ETERVALE_VK_VALIDATION", "Validation layer active; synchronization validation requested");
+#endif
+
 	auto system = new MGG_GraphicsSystem();
+#if defined(__ANDROID__) && defined(ETERVALE_VK_VALIDATION)
+    system->debugMessenger = messenger;
+#endif
 	system->instance = instance;
 	system->supportsPhysicalDeviceProperties2EXT = supportsProperties2EXT;
 
@@ -1166,6 +1325,10 @@ void MGG_GraphicsSystem_Destroy(MGG_GraphicsSystem* system)
     // Destroy the Vulkan instance
 	if (system->instance)
 	{
+#if defined(__ANDROID__) && defined(ETERVALE_VK_VALIDATION)
+        if (system->debugMessenger != VK_NULL_HANDLE)
+            vkDestroyDebugUtilsMessengerEXT(system->instance, system->debugMessenger, nullptr);
+#endif
 		vkDestroyInstance(system->instance, nullptr);
 	}
 
@@ -1364,14 +1527,14 @@ static void MGVK_FlushCommands(MGG_GraphicsDevice* device, MGVK_Frame& frame)
 	MGVK_EndRenderPass(device, frame.commandBuffer);
 
 	VkResult res = vkEndCommandBuffer(frame.commandBuffer);
-	VK_CHECK_RESULT(res);
+	MGVK_RequireCompletion(res, "vkEndCommandBuffer");
 
 	VkFence renderFence;
 	{
 		VkFenceCreateInfo fenceCreateInfo = {};
 		fenceCreateInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
 		fenceCreateInfo.flags = 0;
-		vkCreateFence(device->device, &fenceCreateInfo, nullptr, &renderFence);
+		MGVK_RequireCompletion(vkCreateFence(device->device, &fenceCreateInfo, nullptr, &renderFence), "vkCreateFence");
 		VK_SET_OBJECT_NAME(device->device, renderFence, VK_OBJECT_TYPE_FENCE, "MGVK_FlushCommands.renderFence");
 	}
 
@@ -1392,9 +1555,9 @@ static void MGVK_FlushCommands(MGG_GraphicsDevice* device, MGVK_Frame& frame)
 	}
 	{
 		std::lock_guard lock(device->queueMutex);
-		vkQueueSubmit(device->queue, 1, &submitInfo, renderFence);
+		MGVK_RequireCompletion(vkQueueSubmit(device->queue, 1, &submitInfo, renderFence), "vkQueueSubmit");
 	}
-	vkWaitForFences(device->device, 1, &renderFence, VK_TRUE, UINT64_MAX);
+	MGVK_WaitForCompletedFence(device->device, renderFence);
 	vkDestroyFence(device->device, renderFence, nullptr);
 }
 
@@ -1458,28 +1621,28 @@ static VkCommandBuffer MGVK_BeginNewCommandBuffer(MGG_GraphicsDevice* device, Vk
 	allocInfo.commandBufferCount = 1;
 
 	VkCommandBuffer commandBuffer;
-	vkAllocateCommandBuffers(device->device, &allocInfo, &commandBuffer);
+	MGVK_RequireCompletion(vkAllocateCommandBuffers(device->device, &allocInfo, &commandBuffer), "vkAllocateCommandBuffers");
 	VK_SET_OBJECT_NAME(device->device, commandBuffer, VK_OBJECT_TYPE_COMMAND_BUFFER, "MGVK_BeginNewCommandBuffer::commandBuffer");
 
 	VkCommandBufferBeginInfo beginInfo = {};
 	beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
 	beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 
-	vkBeginCommandBuffer(commandBuffer, &beginInfo);
+	MGVK_RequireCompletion(vkBeginCommandBuffer(commandBuffer, &beginInfo), "vkBeginCommandBuffer");
 
 	return commandBuffer;
 }
 
 static void MGVK_ExecuteAndFreeCommandBuffer(MGG_GraphicsDevice* device, VkCommandBuffer commandBuffer, VkCommandPool pool)
 {
-	vkEndCommandBuffer(commandBuffer);
+	MGVK_RequireCompletion(vkEndCommandBuffer(commandBuffer), "vkEndCommandBuffer");
 
 	VkFence renderFence;
 	{
 		VkFenceCreateInfo fenceCreateInfo = {};
 		fenceCreateInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
 		fenceCreateInfo.flags = 0;
-		vkCreateFence(device->device, &fenceCreateInfo, nullptr, &renderFence);
+		MGVK_RequireCompletion(vkCreateFence(device->device, &fenceCreateInfo, nullptr, &renderFence), "vkCreateFence");
 		VK_SET_OBJECT_NAME(device->device, renderFence, VK_OBJECT_TYPE_FENCE, "MGVK_ExecuteAndFreeCommandBuffer.renderFence");
 	}
 
@@ -1491,10 +1654,10 @@ static void MGVK_ExecuteAndFreeCommandBuffer(MGG_GraphicsDevice* device, VkComma
 		submitInfo.commandBufferCount = 1;
 		submitInfo.pCommandBuffers = &commandBuffer;
 
-		vkQueueSubmit(device->queue, 1, &submitInfo, renderFence);
+		MGVK_RequireCompletion(vkQueueSubmit(device->queue, 1, &submitInfo, renderFence), "vkQueueSubmit");
 	}
 
-	vkWaitForFences(device->device, 1, &renderFence, VK_TRUE, UINT64_MAX);
+	MGVK_WaitForCompletedFence(device->device, renderFence);
 	vkDestroyFence(device->device, renderFence, nullptr);
 
 	pool = pool ? pool : device->cmdPool;
@@ -1534,6 +1697,7 @@ MGG_GraphicsDevice* MGG_GraphicsDevice_Create(MGG_GraphicsSystem* system, MGG_Gr
 			if ((queueFamilyProps[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0)
 			{
 				device->graphicsQueueFamily = i;
+				device->timestampValidBits = queueFamilyProps[i].timestampValidBits;
 				break;
 			}
 		}
@@ -1632,16 +1796,30 @@ MGG_GraphicsDevice* MGG_GraphicsDevice_Create(MGG_GraphicsSystem* system, MGG_Gr
 	VkPhysicalDeviceCustomBorderColorFeaturesEXT customBorderColorFeatures = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT };
 	if (device->customBorderColorSupported)
 	{
+		auto getFeatures = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2KHR>(
+			vkGetInstanceProcAddr(system->instance, "vkGetPhysicalDeviceFeatures2KHR"));
 		VkPhysicalDeviceCustomBorderColorFeaturesEXT supportedCbc = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT };
-		VkPhysicalDeviceFeatures2 supportedFeatures2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+		VkPhysicalDeviceFeatures2KHR supportedFeatures2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2_KHR };
 		supportedFeatures2.pNext = &supportedCbc;
-		vkGetPhysicalDeviceFeatures2(device->physicalDevice, &supportedFeatures2);
 
-		extensions.push_back(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
-		customBorderColorFeatures.customBorderColors = supportedCbc.customBorderColors;
-		customBorderColorFeatures.customBorderColorWithoutFormat = supportedCbc.customBorderColorWithoutFormat;
-		customBorderColorFeatures.pNext = lastFeature;
-		lastFeature = &customBorderColorFeatures;
+		if (getFeatures)
+		{
+			getFeatures(device->physicalDevice, &supportedFeatures2);
+		}
+
+		// Custom samplers use VK_FORMAT_UNDEFINED and require both features.
+		device->customBorderColorSupported = getFeatures != nullptr &&
+			supportedCbc.customBorderColors == VK_TRUE &&
+			supportedCbc.customBorderColorWithoutFormat == VK_TRUE;
+
+		if (device->customBorderColorSupported)
+		{
+			extensions.push_back(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
+			customBorderColorFeatures.customBorderColors = VK_TRUE;
+			customBorderColorFeatures.customBorderColorWithoutFormat = VK_TRUE;
+			customBorderColorFeatures.pNext = lastFeature;
+			lastFeature = &customBorderColorFeatures;
+		}
 	}
 	VkPhysicalDeviceScalarBlockLayoutFeatures scalarFeatures = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES };
 	if (scalarBlockLayoutSupported)
@@ -1704,12 +1882,12 @@ MGG_GraphicsDevice* MGG_GraphicsDevice_Create(MGG_GraphicsSystem* system, MGG_Gr
 	cmdPoolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
 	cmdPoolInfo.queueFamilyIndex = device->graphicsQueueFamily;
 	res = vkCreateCommandPool(device->device, &cmdPoolInfo, nullptr, &device->cmdPool);
-	VK_CHECK_RESULT(res);
+	MGVK_RequireCompletion(res, "vkCreateCommandPool");
 	VK_SET_OBJECT_NAME(device->device, device->cmdPool, VK_OBJECT_TYPE_COMMAND_POOL, "MGG_GraphicsDevice.cmdPool");
 
 	// Create the command pool for graphics transfers.
 	res = vkCreateCommandPool(device->device, &cmdPoolInfo, nullptr, &device->transferPool);
-	VK_CHECK_RESULT(res);
+	MGVK_RequireCompletion(res, "vkCreateCommandPool");
 	VK_SET_OBJECT_NAME(device->device, device->transferPool, VK_OBJECT_TYPE_COMMAND_POOL, "MGG_GraphicsDevice.transferPool");
 
 	// Create the pipeline cache which is used at runtime
@@ -1779,11 +1957,17 @@ static void MGVK_CleanupSwapChain(MGG_GraphicsDevice* device)
 {
 	{
 		std::lock_guard lock(device->queueMutex);
-		vkQueueWaitIdle(device->queue);
+		MGVK_RequireCompletion(vkQueueWaitIdle(device->queue), "vkQueueWaitIdle");
 	}
 
-	// Destroy all the frame resources.
+	// Invalidate references to the previous swapchain.
 	device->pipelineState.targets = nullptr;
+	device->pipelineStateDirty = true;
+	device->renderTargetDirty = true;
+	if (device->targets.targets[0] && device->targets.targets[0]->isSwapchain)
+	{
+		device->targets = MGVK_TargetSet{};
+	}
 
 	// Destroy framebuffers and render passes that are dependent on the swapchain.
 	// We iterate this way because we are removing elements from the map.
@@ -1811,7 +1995,7 @@ static void MGVK_CleanupSwapChain(MGG_GraphicsDevice* device)
 					return s.targets == targetSetCache;
 				});
 
-			// This cache entry uses the swapchain, so it's safe to destroy.
+			vkDestroyFramebuffer(device->device, targetSetCache->framebuffer, nullptr);
 			for (int i = 0; i < MGVK_NUM_TARGETS; ++i)
 			{
 				auto& view = targetSetCache->arraySlicesViews[i];
@@ -1820,7 +2004,6 @@ static void MGVK_CleanupSwapChain(MGG_GraphicsDevice* device)
 				}
 			}
 			vkDestroyRenderPass(device->device, targetSetCache->renderPass, nullptr);
-			vkDestroyFramebuffer(device->device, targetSetCache->framebuffer, nullptr);
 			delete targetSetCache;
 
 			// Erase the element and get an iterator to the next one.
@@ -1834,12 +2017,6 @@ static void MGVK_CleanupSwapChain(MGG_GraphicsDevice* device)
 		}
 	}
 
-	if (device->swapchain != VK_NULL_HANDLE)
-	{
-		vkDestroySwapchainKHR(device->device, device->swapchain, nullptr);
-		device->swapchain = VK_NULL_HANDLE;
-	}
-
 	// Cleanup the swap chain images.
 	for (size_t i = 0; i < device->swapchainCount; i++)
 	{
@@ -1850,9 +2027,8 @@ static void MGVK_CleanupSwapChain(MGG_GraphicsDevice* device)
 		if (chain == nullptr)
 			continue;
 
-		// Note the image is freed by vkDestroySwapchainKHR.
+		// Swapchain images belong to Vulkan, not the VMA allocator.
 		vkDestroyImageView(device->device, chain->target_view, nullptr);
-		vmaFreeMemory(device->allocator, chain->allocation);
 
 		// Cleanup MSAA resolve image.
 		if (chain->msImage != nullptr)
@@ -1870,6 +2046,12 @@ static void MGVK_CleanupSwapChain(MGG_GraphicsDevice* device)
 
 		delete chain;
 	}
+
+	if (device->swapchain != VK_NULL_HANDLE)
+	{
+		vkDestroySwapchainKHR(device->device, device->swapchain, nullptr);
+		device->swapchain = VK_NULL_HANDLE;
+	}
 }
 
 void MGG_GraphicsDevice_Destroy(MGG_GraphicsDevice* device)
@@ -1878,7 +2060,7 @@ void MGG_GraphicsDevice_Destroy(MGG_GraphicsDevice* device)
 
 	// Be sure we're done drawing.
 	// Prevents some exceptions while shutting down.
-	vkDeviceWaitIdle(device->device);
+	MGVK_RequireCompletion(vkDeviceWaitIdle(device->device), "vkDeviceWaitIdle");
 
 	MGVK_WaitPendingTransfers(device, nullptr);
 
@@ -1893,6 +2075,15 @@ void MGG_GraphicsDevice_Destroy(MGG_GraphicsDevice* device)
 	device->captureSlots.clear();
 
 	MGVK_CleanupSwapChain(device);
+
+	while (!device->all_shaders.empty())
+	{
+		MGG_Shader_Destroy(device, device->all_shaders.back());
+	}
+
+	MGVK_DestroyRetiredShaders(device, device->frame, true);
+	MGVK_DestroyPipelines(device, [](const MGVK_PipelineState&) { return true; });
+	device->pipelineState.program = nullptr;
 
 	for (auto pair : device->shader_programs)
 	{
@@ -1986,6 +2177,121 @@ mgint MGG_GraphicsDevice_GetBackBufferMultiSampleCount(MGG_GraphicsDevice* devic
 	return device->multiSampleCount;
 }
 
+// Sample-count flag values equal the number of samples.
+static constexpr mgint MGVK_SelectSampleCount(VkSampleCountFlags counts, mgint requested)
+{
+	for (mgint samples = 64; samples >= 2; samples /= 2)
+	{
+		if (samples <= requested && (counts & static_cast<VkSampleCountFlags>(samples)) != 0)
+		{
+			return samples;
+		}
+	}
+	return 0;
+}
+
+static_assert(MGVK_SelectSampleCount(VK_SAMPLE_COUNT_1_BIT, 4) == 0);
+static_assert(MGVK_SelectSampleCount(VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT, 4) == 4);
+static_assert(MGVK_SelectSampleCount(VK_SAMPLE_COUNT_2_BIT, 4) == 2);
+static_assert(MGVK_SelectSampleCount(VK_SAMPLE_COUNT_4_BIT, 2) == 0);
+
+// Query the images actually used for a single-level, single-layer 2D colour target and its depth attachment.
+MG_EXPORT mgint MGG_GraphicsDevice_GetRenderTarget2DMultiSampleCount(MGG_GraphicsDevice* device,
+	MGSurfaceFormat color, MGDepthFormat depth, mgint requested)
+{
+	assert(device != nullptr);
+	if (requested <= 1 || color == MGSurfaceFormat::Depth32Float)
+		return 0;
+
+	VkImageFormatProperties colorProperties = {};
+	if (vkGetPhysicalDeviceImageFormatProperties(device->physicalDevice, ToVkFormat(color), VK_IMAGE_TYPE_2D,
+		VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0, &colorProperties) != VK_SUCCESS)
+		return 0;
+
+	VkSampleCountFlags counts = colorProperties.sampleCounts & device->deviceProperties.limits.framebufferColorSampleCounts;
+	if (depth != MGDepthFormat::None)
+	{
+		VkImageFormatProperties depthProperties = {};
+		if (vkGetPhysicalDeviceImageFormatProperties(device->physicalDevice, ToVkFormat(depth), VK_IMAGE_TYPE_2D,
+			VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0, &depthProperties) != VK_SUCCESS)
+			return 0;
+		counts &= depthProperties.sampleCounts & device->deviceProperties.limits.framebufferDepthSampleCounts;
+		if (depth == MGDepthFormat::Depth24 || depth == MGDepthFormat::Depth24Stencil8)
+			counts &= device->deviceProperties.limits.framebufferStencilSampleCounts;
+	}
+
+	return MGVK_SelectSampleCount(counts, requested);
+}
+
+
+#if defined(__ANDROID__)
+// Only WSI invalidation is recoverable here; device loss and allocation failures are not surface changes.
+static bool MGVK_AndroidSurfaceInvalid(VkResult result)
+{
+    return result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR;
+}
+
+static bool MGVK_AndroidSurfaceOperation(VkResult result, const char* operation)
+{
+    if (MGVK_AndroidSurfaceInvalid(result) || result == VK_INCOMPLETE)
+        return false;
+    MGVK_RequireCompletion(result, operation);
+    return true;
+}
+
+static bool MGVK_CreateAndroidSurface(MGG_GraphicsDevice* device, SDL_Window* window)
+{
+    SDL_SysWMinfo info = {};
+    SDL_VERSION(&info.version);
+    ANativeWindow* nativeWindow = nullptr;
+    Android_ActivityMutex_Lock();
+    if (SDL_GetWindowWMInfo(window, &info) && info.subsystem == SDL_SYSWM_ANDROID)
+    {
+        nativeWindow = info.info.android.window;
+        if (nativeWindow != nullptr)
+            ANativeWindow_acquire(nativeWindow);
+    }
+    Android_ActivityMutex_Unlock();
+    if (nativeWindow == nullptr)
+        return false;
+
+    // Hold our own reference while creating the Vulkan surface, without holding the SDL activity mutex.
+    VkAndroidSurfaceCreateInfoKHR createInfo = { VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR };
+    createInfo.window = nativeWindow;
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    const VkResult result = vkCreateAndroidSurfaceKHR(device->instance, &createInfo, nullptr, &surface);
+    ANativeWindow_release(nativeWindow);
+    if (!MGVK_AndroidSurfaceOperation(result, "vkCreateAndroidSurfaceKHR"))
+        return false;
+    device->surface = surface;
+    device->androidNativeWindow = nativeWindow;
+    return true;
+}
+
+static bool MGVK_AndroidNativeWindowChanged(MGG_GraphicsDevice* device, SDL_Window* window)
+{
+    SDL_SysWMinfo info = {};
+    SDL_VERSION(&info.version);
+    Android_ActivityMutex_Lock();
+    const bool changed = !SDL_GetWindowWMInfo(window, &info) || info.subsystem != SDL_SYSWM_ANDROID ||
+        info.info.android.window != device->androidNativeWindow;
+    Android_ActivityMutex_Unlock();
+    return changed;
+}
+#endif
+
+// Keep desktop result handling unchanged. Android must stop before using output from a failed WSI call.
+static bool MGVK_SurfaceOperation(VkResult result, const char* operation)
+{
+#if defined(__ANDROID__)
+    return MGVK_AndroidSurfaceOperation(result, operation);
+#else
+    (void)operation;
+    VK_CHECK_RESULT(result);
+    return true;
+#endif
+}
+
 void MGVK_RecreateSwapChain(
 	MGG_GraphicsDevice* device,
 	void* nativeWindowHandle,
@@ -1999,14 +2305,34 @@ void MGVK_RecreateSwapChain(
 	assert(device != nullptr);
 	assert(nativeWindowHandle != nullptr);
 
-	vkDeviceWaitIdle(device->device);
-
-	std::lock_guard lock(device->queueMutex);
+	// Transfer operations acquire transferMutex before queueMutex. Recreation creates depth attachments.
+	std::lock_guard transferLock(device->transferMutex);
+	std::lock_guard queueLock(device->queueMutex);
+	MGVK_RequireCompletion(vkDeviceWaitIdle(device->device), "vkDeviceWaitIdle");
 
 	VkResult res;
 
 	// Create the surface.
-#if defined(MG_SDL2)
+#if defined(__ANDROID__)
+    // The SDL_Window is stable across SurfaceView replacement; its ANativeWindow is not.
+    device->androidFrameReady = false;
+    device->androidRecreatePending = true;
+    device->window = (SDL_Window*)nativeWindowHandle;
+    device->swapchainWidth = width;
+    device->swapchainHeight = height;
+    device->colorFormat = vkColor;
+    device->depthFormat = vkDepth;
+    device->multiSampleCount = multiSampleCount;
+    device->syncInterval = syncInterval;
+    MGVK_CleanupSwapChain(device);
+    if (device->surface != VK_NULL_HANDLE)
+        vkDestroySurfaceKHR(device->instance, device->surface, nullptr);
+    device->surface = VK_NULL_HANDLE;
+    device->androidNativeWindow = nullptr;
+    if (!MGVK_CreateAndroidSurface(device, device->window))
+        return;
+    VK_SET_OBJECT_NAME(device->device, (uint64_t)device->surface, VK_OBJECT_TYPE_SURFACE_KHR, "MGG_GraphicsDevice.surface");
+#elif defined(MG_SDL2)
 	auto sdl_window = (SDL_Window*)nativeWindowHandle;
 	if (sdl_window != device->window)
 	{
@@ -2031,11 +2357,14 @@ void MGVK_RecreateSwapChain(
 #error Not Implemented
 #endif
 
+#if !defined(__ANDROID__)
 	MGVK_CleanupSwapChain(device);
+#endif
 
 	VkSurfaceCapabilitiesKHR surface_capabilities;
 	res = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(device->physicalDevice, device->surface, &surface_capabilities);
-	VK_CHECK_RESULT(res);
+    if (!MGVK_SurfaceOperation(res, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"))
+        return;
 
 	// If max extent is zero'd, it means the window is minimized, and we should leave the swapchain to VK_NULL_HANDLE and stop rendering (this is done in MGP_Platform_BeforeDraw()).
 	if (surface_capabilities.maxImageExtent.width == 0 || surface_capabilities.maxImageExtent.height == 0)
@@ -2086,11 +2415,13 @@ void MGVK_RecreateSwapChain(
 	{
 		uint32_t format_count = 0;
 		res = vkGetPhysicalDeviceSurfaceFormatsKHR(device->physicalDevice, device->surface, &format_count, nullptr);
-		VK_CHECK_RESULT(res);
+		if (!MGVK_SurfaceOperation(res, "vkGetPhysicalDeviceSurfaceFormatsKHR"))
+		    return;
 
 		std::vector<VkSurfaceFormatKHR> surfFormats(format_count);
 		res = vkGetPhysicalDeviceSurfaceFormatsKHR(device->physicalDevice, device->surface, &format_count, surfFormats.data());
-		VK_CHECK_RESULT(res);
+		if (!MGVK_SurfaceOperation(res, "vkGetPhysicalDeviceSurfaceFormatsKHR"))
+		    return;
 
 	RETRY_SURFACE_FORMAT_SEARCH:
 
@@ -2147,11 +2478,13 @@ void MGVK_RecreateSwapChain(
 	// Query supported present modes and select the best one
 	uint32_t presentModeCount = 0;
 	res = vkGetPhysicalDeviceSurfacePresentModesKHR(device->physicalDevice, device->surface, &presentModeCount, nullptr);
-	VK_CHECK_RESULT(res);
+	if (!MGVK_SurfaceOperation(res, "vkGetPhysicalDeviceSurfacePresentModesKHR"))
+	    return;
 
 	std::vector<VkPresentModeKHR> presentModes(presentModeCount);
 	res = vkGetPhysicalDeviceSurfacePresentModesKHR(device->physicalDevice, device->surface, &presentModeCount, presentModes.data());
-	VK_CHECK_RESULT(res);
+	if (!MGVK_SurfaceOperation(res, "vkGetPhysicalDeviceSurfacePresentModesKHR"))
+	    return;
 
 	// Prefer MAILBOX -> IMMEDIATE -> FIFO (FIFO is always supported)
 	device->syncInterval = syncInterval; // 0 is IMMEDIATE, 1 is either MAILBOX or FIFO, 2 is half-Vsync and we currently don't support that on Vulkan.
@@ -2188,7 +2521,31 @@ void MGVK_RecreateSwapChain(
 	create_info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 	create_info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
 	create_info.preTransform = surface_capabilities.currentTransform;
-	create_info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+#if defined(__ANDROID__)
+    // Etervale fork (issue 032): the renderer uses logical orientation; the compositor rotates the image.
+    if (surface_capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+        create_info.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+#endif
+	// Use only composite alpha modes supported by the current surface.
+	const VkCompositeAlphaFlagBitsKHR alphaModes[] = {
+		VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+#if defined(__ANDROID__)
+		VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+#endif
+		VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+		VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
+#if !defined(__ANDROID__)
+		VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+#endif
+	};
+	for (const auto alphaMode : alphaModes)
+	{
+		if (surface_capabilities.supportedCompositeAlpha & alphaMode)
+		{
+			create_info.compositeAlpha = alphaMode;
+			break;
+		}
+	}
 	create_info.presentMode = selectedPresentMode;
 	create_info.clipped = VK_TRUE;
 	//create_info.pNext = &scalingCreateInfo;
@@ -2199,19 +2556,31 @@ void MGVK_RecreateSwapChain(
 	if (surface_capabilities.maxImageCount > 0)
 		create_info.minImageCount = std::min(create_info.minImageCount, surface_capabilities.maxImageCount);
 
-	res = vkCreateSwapchainKHR(device->device, &create_info, nullptr, &device->swapchain);
-	VK_CHECK_RESULT(res);
+    VkSwapchainKHR createdSwapchain = VK_NULL_HANDLE;
+	res = vkCreateSwapchainKHR(device->device, &create_info, nullptr, &createdSwapchain);
+	if (!MGVK_SurfaceOperation(res, "vkCreateSwapchainKHR"))
+	    return;
+    device->swapchain = createdSwapchain;
 	VK_SET_OBJECT_NAME(device->device, device->swapchain, VK_OBJECT_TYPE_SWAPCHAIN_KHR, "MGG_GraphicsDevice.swapchain");
 
 	uint32_t swapchainCount = 0;
 	res = vkGetSwapchainImagesKHR(device->device, device->swapchain, &swapchainCount, NULL);
+#if defined(__ANDROID__)
+    MGVK_RequireCompletion(res, "vkGetSwapchainImagesKHR");
+    if (swapchainCount == 0)
+        MGVK_RequireCompletion(VK_ERROR_UNKNOWN, "vkGetSwapchainImagesKHR (empty swapchain)");
+#else
 	VK_CHECK_RESULT(res);
+#endif
 	printf("Swapchain: %u images of %ux%u, present mode %d\n", swapchainCount, extent.width, extent.height, (int)selectedPresentMode);
 
 	// Do we need to change the number of swapchain images?  This can happen for various reasons
 	// including display changes and refresh rates.
 	if (swapchainCount != device->swapchainCount)
 	{
+		// All previous submissions are idle.
+		MGVK_ProcessDescriptorCaches(device, device->frame, true);
+
 		// Free any existing swapchain frame info and recreate it.
 		if (device->swapchains.size() > 0)
 		{
@@ -2220,6 +2589,8 @@ void MGVK_RecreateSwapChain(
 				// TODO: Should we wait for fences here or is vkDeviceWaitIdle enough?
 
 				auto& frame = device->frames[i];
+				MGVK_CollectFrameCapture(device, i);
+				vkFreeCommandBuffers(device->device, device->cmdPool, 1, &frame.commandBuffer);
 				vkDestroySemaphore(device->device, frame.imageAcquiredSemaphore, nullptr);
 				vkDestroyFence(device->device, frame.completedFence, nullptr);
 				if (frame.uniforms)
@@ -2234,13 +2605,8 @@ void MGVK_RecreateSwapChain(
 			device->swapchains.clear();
 		}
 
-		// Since we know that all rendering has stopped it is
-		// safe to free all the descriptors and let them recreate
-		// on the next draw.  This removes all flicker caused by
-		// bad descriptor caches.
-		MGVK_ProcessDescriptorCaches(device, 0);
-
 		device->swapchainCount = swapchainCount;
+		device->frameIndex = device->frame % device->swapchainCount;
 		device->freeFrames = device->swapchainCount + 1;
 
 		VkCommandBufferAllocateInfo comBufferInfo =
@@ -2260,7 +2626,7 @@ void MGVK_RecreateSwapChain(
 			auto& frame = device->frames[i];
 
 			res = vkAllocateCommandBuffers(device->device, &comBufferInfo, &frame.commandBuffer);
-			VK_CHECK_RESULT(res);
+			MGVK_RequireCompletion(res, "vkAllocateCommandBuffers");
 			VK_SET_OBJECT_NAME(device->device, frame.commandBuffer, VK_OBJECT_TYPE_COMMAND_BUFFER, "MGVK_Frame.buffer[%d]", i);
 
 			VkSemaphoreCreateInfo semaphore_create_info = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
@@ -2271,7 +2637,7 @@ void MGVK_RecreateSwapChain(
 			VkFenceCreateInfo fence_create_info = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
 			fence_create_info.flags = 0;//VK_FENCE_CREATE_SIGNALED_BIT;
 			res = vkCreateFence(device->device, &fence_create_info, NULL, &frame.completedFence);
-			VK_CHECK_RESULT(res);
+			MGVK_RequireCompletion(res, "vkCreateFence");
 			VK_SET_OBJECT_NAME(device->device, frame.completedFence, VK_OBJECT_TYPE_FENCE, "MGVK_Frame.completedFence[%d]", i);
 
 			auto& swap = device->swapchains[i];
@@ -2282,7 +2648,13 @@ void MGVK_RecreateSwapChain(
 
 	std::vector<VkImage> swapchainImages(swapchainCount);
 	res = vkGetSwapchainImagesKHR(device->device, device->swapchain, &swapchainCount, swapchainImages.data());
+#if defined(__ANDROID__)
+    MGVK_RequireCompletion(res, "vkGetSwapchainImagesKHR");
+    if (swapchainCount != device->swapchainCount)
+        MGVK_RequireCompletion(VK_ERROR_UNKNOWN, "vkGetSwapchainImagesKHR (image count changed)");
+#else
 	VK_CHECK_RESULT(res);
+#endif
 
 	for (uint32_t i = 0; i < swapchainCount; ++i)
 	{
@@ -2361,7 +2733,17 @@ void MGVK_RecreateSwapChain(
 		res = vkCreateSemaphore(device->device, &semaphore_create_info, NULL, &frame.imageAcquiredSemaphore);
 		VK_CHECK_RESULT(res);
 		VK_SET_OBJECT_NAME(device->device, frame.imageAcquiredSemaphore, VK_OBJECT_TYPE_SEMAPHORE, "MGVK_Frame.imageAcquiredSemaphore");
+#if defined(__ANDROID__)
+        // A failed present need not have consumed its semaphore. The old queue is idle; replace it with a fresh one.
+        auto& swap = device->swapchains[i];
+        vkDestroySemaphore(device->device, swap.renderCompleteSemaphore, nullptr);
+        MGVK_RequireCompletion(vkCreateSemaphore(device->device, &semaphore_create_info, nullptr,
+            &swap.renderCompleteSemaphore), "vkCreateSemaphore (present)");
+#endif
 	}
+#if defined(__ANDROID__)
+    device->androidRecreatePending = false;
+#endif
 }
 
 void MGVK_RecreateSwapChain(MGG_GraphicsDevice* device)
@@ -2416,6 +2798,10 @@ mgbyte MGG_GraphicsDevice_ResizeSwapchain(
 
 	// Skip recreation if nothing of importance has actually changed.
 	if (device->swapchain != VK_NULL_HANDLE &&
+#if defined(__ANDROID__)
+        device->androidFrameReady && !device->androidRecreatePending &&
+        !MGVK_AndroidNativeWindowChanged(device, (SDL_Window*)nativeWindowHandle) &&
+#endif
 		device->swapchainWidth == static_cast<uint32_t>(width) &&
 		device->swapchainHeight == static_cast<uint32_t>(height) &&
 		device->colorFormat == vkColor &&
@@ -2426,7 +2812,7 @@ mgbyte MGG_GraphicsDevice_ResizeSwapchain(
 		return 1;
 	}
 
-	bool isSwapchainBound = device->targets.targets[0] != nullptr &&
+	bool isSwapchainBound = device->targets.targets[0] == nullptr ||
 		device->targets.targets[0]->isSwapchain;
 
 	// Etervale fork: the window manager resizes the window in the middle of a frame (a window taller than the work area).
@@ -2440,11 +2826,11 @@ mgbyte MGG_GraphicsDevice_ResizeSwapchain(
 		auto& frame = device->frames[device->frameIndex];
 		MGVK_EndRenderPass(device, frame.commandBuffer);
 		VkResult res = vkEndCommandBuffer(frame.commandBuffer);
-		VK_CHECK_RESULT(res);
+		MGVK_RequireCompletion(res, "vkEndCommandBuffer");
 
 		VkFence fence;
 		VkFenceCreateInfo fenceInfo = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-		vkCreateFence(device->device, &fenceInfo, nullptr, &fence);
+		MGVK_RequireCompletion(vkCreateFence(device->device, &fenceInfo, nullptr, &fence), "vkCreateFence");
 		VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
 		VkSubmitInfo submitInfo = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
 		submitInfo.waitSemaphoreCount = frame.image_index != (uint32_t)-1 && !frame.acquireWaited ? 1 : 0;
@@ -2455,9 +2841,9 @@ mgbyte MGG_GraphicsDevice_ResizeSwapchain(
 		submitInfo.pCommandBuffers = &frame.commandBuffer;
 		{
 			std::lock_guard lock(device->queueMutex);
-			vkQueueSubmit(device->queue, 1, &submitInfo, fence);
+			MGVK_RequireCompletion(vkQueueSubmit(device->queue, 1, &submitInfo, fence), "vkQueueSubmit");
 		}
-		vkWaitForFences(device->device, 1, &fence, VK_TRUE, UINT64_MAX);
+		MGVK_WaitForCompletedFence(device->device, fence);
 		vkDestroyFence(device->device, fence, nullptr);
 		frame.is_recording = false;
 	}
@@ -2466,7 +2852,8 @@ mgbyte MGG_GraphicsDevice_ResizeSwapchain(
 
 	MGVK_RecreateSwapChain(device, nativeWindowHandle, width, height, vkColor, vkDepth, multiSampleCount, syncInterval);
 
-	MGVK_PrepareFrame(device);
+	if (!MGVK_PrepareFrame(device))
+        return 0;
 
 	if (isSwapchainBound)
 	{
@@ -2477,7 +2864,7 @@ mgbyte MGG_GraphicsDevice_ResizeSwapchain(
 }
 
 
-static void MGVK_ProcessDescriptorCaches(MGG_GraphicsDevice* device, FrameCounter currentFrame)
+static void MGVK_ProcessDescriptorCaches(MGG_GraphicsDevice* device, FrameCounter currentFrame, bool freeAll)
 {
 	// Here we go thru the shaders and move any
 	// descriptors that haven't been used in a few
@@ -2497,7 +2884,7 @@ static void MGVK_ProcessDescriptorCaches(MGG_GraphicsDevice* device, FrameCounte
 		for (; pair != usedSets.end();)
 		{
 			auto diff = currentFrame - pair->second->frame;
-			if (diff < device->freeFrames)
+			if (!freeAll && diff < device->freeFrames)
 			{
 				pair++;
 				continue;
@@ -2520,47 +2907,59 @@ void MGVK_BeginCommandBuffer(VkCommandBuffer commandBuffer)
 	};
 
 	auto res = vkResetCommandBuffer(commandBuffer, VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT);
-	VK_CHECK_RESULT(res);
+	MGVK_RequireCompletion(res, "vkResetCommandBuffer");
 	res = vkBeginCommandBuffer(commandBuffer, &beginInfo);
-	VK_CHECK_RESULT(res);
+	MGVK_RequireCompletion(res, "vkBeginCommandBuffer");
 
 	//vkCmdSetDepthClampEnableEXT(commandBuffer, VK_TRUE);
 }
 
-void MGVK_TryAcquireSwap(MGG_GraphicsDevice* device, MGVK_Frame& frame)
+VkResult MGVK_TryAcquireSwap(MGG_GraphicsDevice* device, MGVK_Frame& frame)
 {
 	VkResult res;
 
 	// Block and wait for the frame to be done rendering.
 	if (frame.is_rendering)
 	{
-		res = vkWaitForFences(device->device, 1, &frame.completedFence, VK_TRUE, UINT64_MAX);
-		VK_CHECK_RESULT(res);
+		MGVK_WaitForCompletedFence(device->device, frame.completedFence);
 		frame.is_rendering = false;
 		MGVK_CollectFrameCapture(device, device->frameIndex);
 	}
 
 	// Do we need to get the next swapchain image?
-	if (device->swapchain != VK_NULL_HANDLE && frame.image_index == -1)
+	if (device->swapchain != VK_NULL_HANDLE && frame.image_index == UINT32_MAX)
 	{
+#if defined(__ANDROID__)
+        uint32_t imageIndex = UINT32_MAX;
+        // Android cannot guarantee forward progress if the compositor loses its surface during acquisition.
+        res = vkAcquireNextImageKHR(device->device, device->swapchain, 100000000ULL,
+            frame.imageAcquiredSemaphore, VK_NULL_HANDLE, &imageIndex);
+        if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)
+        {
+            if (MGVK_AndroidSurfaceInvalid(res) || res == VK_TIMEOUT || res == VK_NOT_READY)
+                return res;
+            MGVK_RequireCompletion(res, "vkAcquireNextImageKHR");
+        }
+        if (imageIndex >= device->swapchainCount)
+            MGVK_RequireCompletion(VK_ERROR_UNKNOWN, "vkAcquireNextImageKHR (image index)");
+        frame.image_index = imageIndex;
+#else
 		res = vkAcquireNextImageKHR(device->device, device->swapchain, UINT64_MAX,
 			frame.imageAcquiredSemaphore, VK_NULL_HANDLE, &frame.image_index);
 		VK_CHECK_RESULT(res);
+#endif
 		frame.acquireWaited = false;
 	}
 
 	// This should be cleared by now.
 	res = vkResetFences(device->device, 1, &frame.completedFence);
-	VK_CHECK_RESULT(res);
+	MGVK_RequireCompletion(res, "vkResetFences");
+    return VK_SUCCESS;
 }
 
-void MGVK_PrepareFrame(MGG_GraphicsDevice* device)
+static void MGVK_PrepareAcquiredFrame(MGG_GraphicsDevice* device)
 {
 	auto& frame = device->frames[device->frameIndex];
-
-	// This is only here for the first frame or for after the
-	// swapchain is resized...  normally this occurs on Present.
-	MGVK_TryAcquireSwap(device, frame);
 
 	// Cleanup resources from the last time this frame was rendered.
 	MGVK_ProcessDescriptorCaches(device, device->frame);
@@ -2600,10 +2999,72 @@ void MGVK_PrepareFrame(MGG_GraphicsDevice* device)
 	frame.is_recording = true;
 }
 
+static bool MGVK_PrepareFrame(MGG_GraphicsDevice* device)
+{
+#if defined(__ANDROID__)
+    device->androidFrameReady = false;
+    const bool bindSwapchain = device->targets.targets[0] == nullptr || device->targets.targets[0]->isSwapchain;
+    bool recreated = false;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    for (;;)
+    {
+        if (SDL_HasEvent(SDL_QUIT))
+            return false;
+        {
+            std::lock_guard transferLock(device->transferMutex);
+            std::lock_guard queueLock(device->queueMutex);
+            // The producer can be replaced without an SDL resize or a distinct Vulkan error.
+            if (device->androidRecreatePending || device->swapchain == VK_NULL_HANDLE ||
+                MGVK_AndroidNativeWindowChanged(device, device->window))
+            {
+                MGVK_RecreateSwapChain(device, device->window, device->swapchainWidth, device->swapchainHeight,
+                    device->colorFormat, device->depthFormat, device->multiSampleCount, device->syncInterval);
+                recreated = true;
+            }
+            if (device->swapchain != VK_NULL_HANDLE && !device->androidRecreatePending)
+            {
+                const VkResult result = MGVK_TryAcquireSwap(device, device->frames[device->frameIndex]);
+                if (result == VK_SUCCESS)
+                {
+                    MGVK_PrepareAcquiredFrame(device);
+                    if (recreated && bindSwapchain)
+                        MGG_GraphicsDevice_SetRenderTargets(device, nullptr, nullptr, 0);
+                    device->androidFrameReady = true;
+                    if (recreated)
+                        __android_log_print(ANDROID_LOG_INFO, "ETERVALE_VK", "Android Vulkan surface recovered");
+                    return true;
+                }
+                if (MGVK_AndroidSurfaceInvalid(result) || MGVK_AndroidNativeWindowChanged(device, device->window))
+                    device->androidRecreatePending = true;
+            }
+        }
+        // SDL may pause its event pump until foreground. Never hold the GPU/transfer locks while pumping.
+        const auto pumpStarted = std::chrono::steady_clock::now();
+        SDL_PumpEvents();
+        // A suspension can last minutes; the retry budget covers active attempts, not SDL's blocking pause.
+        deadline += std::chrono::steady_clock::now() - pumpStarted;
+        if (std::chrono::steady_clock::now() >= deadline)
+        {
+            __android_log_print(ANDROID_LOG_WARN, "ETERVALE_VK", "Android surface acquisition unavailable");
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+#else
+    MGVK_TryAcquireSwap(device, device->frames[device->frameIndex]);
+    MGVK_PrepareAcquiredFrame(device);
+    return true;
+#endif
+}
+
 mgint MGG_GraphicsDevice_BeginFrame(MGG_GraphicsDevice* device)
 {
 	assert(device != nullptr);
 
+#if defined(__ANDROID__)
+    if (!device->androidFrameReady)
+        return -1;
+#endif
 	// We do nothing here... everything is handled in Present().
 	return device->frameIndex;
 }
@@ -2699,20 +3160,26 @@ static void MGVK_DestroyTargetSets(MGG_GraphicsDevice* device, std::function<boo
 			itr++;
 		else
 		{
+			if (device->pipelineState.targets == itr->second)
+			{
+				device->pipelineState.targets = nullptr;
+				device->pipelineStateDirty = true;
+				device->renderTargetDirty = true;
+			}
+
+			vkDestroyFramebuffer(device->device, itr->second->framebuffer, nullptr);
             for (int i = 0; i < MGVK_NUM_TARGETS; ++i) {
                 auto& view = itr->second->arraySlicesViews[i];
                 if (view.has_value()) {
                     vkDestroyImageView(device->device, view.value(), nullptr);
                 }
             }
-			vkDestroyFramebuffer(device->device, itr->second->framebuffer, nullptr);
 			vkDestroyRenderPass(device->device, itr->second->renderPass, nullptr);
 			delete itr->second;
 			cache.erase(itr++);
 		}
 	}
 
-	device->pipelineState.targets = nullptr;
 }
 
 size_t MGVK_PipelineKeyHash::operator()(const MGVK_PipelineKey& key) const
@@ -2795,15 +3262,79 @@ static void MGVK_DestroyPipelines(MGG_GraphicsDevice* device, std::function<bool
 			itr++;
 		else
 		{
+			if (device->lastGraphicsPipeline == itr->second.cache)
+			{
+				device->lastGraphicsPipeline = VK_NULL_HANDLE;
+			}
+
 			vkDestroyPipeline(device->device, itr->second.cache, nullptr);
 			pipelines.erase(itr++);
 		}
 	}
 }
 
+// Etervale fork: depth attachments are owned by their colour target. Only call after its
+// framebuffers have been destroyed and its GPU work has completed.
+static void MGVK_DestroyOwnedDepthAttachment(MGG_GraphicsDevice* device, MGG_Texture* owner)
+{
+	auto depth = owner->depthTexture;
+	if (!depth)
+		return;
+	owner->depthTexture = nullptr;
+	if (depth->target_view != VK_NULL_HANDLE)
+		vkDestroyImageView(device->device, depth->target_view, nullptr);
+	if (depth->view != VK_NULL_HANDLE && depth->view != depth->target_view)
+		vkDestroyImageView(device->device, depth->view, nullptr);
+	if (depth->allocation != VK_NULL_HANDLE)
+		vmaDestroyImage(device->allocator, depth->image, depth->allocation);
+	delete depth;
+}
+
+// Clear future bindings without changing descriptor sets already recorded by earlier draws.
+static void MGVK_UnbindRetiredTexture(MGG_GraphicsDevice* device, MGG_Texture* texture)
+{
+	for (int stage = 0; stage < (int)MGShaderStage::Count; ++stage)
+	{
+		for (int slot = 0; slot < MAX_TEXTURE_SLOTS; ++slot)
+		{
+			if (device->textures[stage][slot] == texture)
+			{
+				device->textures[stage][slot] = nullptr;
+				device->textureSamplerDirty |= 1u << slot;
+			}
+		}
+		for (int slot = 0; slot < MGVK_MAX_UAV_SLOTS; ++slot)
+		{
+			if (device->uavs[stage][slot].texture == texture)
+			{
+				device->uavs[stage][slot] = {};
+				device->storageDirty[stage] |= 1u << (16 + slot);
+			}
+		}
+	}
+}
+
+static void MGVK_ClearRetiredTarget(MGG_GraphicsDevice* device, MGG_Texture* texture)
+{
+	for (int slot = 0; slot < MGVK_NUM_TARGETS; ++slot)
+	{
+		if (device->targets.targets[slot] == texture)
+		{
+			device->targets = MGVK_TargetSet{};
+			device->pipelineState.targets = nullptr;
+			device->pipelineStateDirty = true;
+			device->renderTargetDirty = true;
+			break;
+		}
+	}
+}
+
+
 static void MGVK_DestroyFrameResources(MGG_GraphicsDevice* device, FrameCounter currentFrame, mgbyte free_all)
 {
 	assert(device != nullptr);
+
+	MGVK_DestroyRetiredShaders(device, currentFrame, free_all != 0);
 
 	// Delete resources that haven't been used in a few frames
 	{
@@ -2822,11 +3353,15 @@ static void MGVK_DestroyFrameResources(MGG_GraphicsDevice* device, FrameCounter 
 		while (!device->destroyTextures.empty())
 		{
 			auto texture = device->destroyTextures.front();
-			auto diff = currentFrame - texture->frame;
-			if (!free_all && diff < device->freeFrames)
+			if (!free_all && (currentFrame - texture->retiredFrame < device->freeFrames ||
+				currentFrame - texture->frame < device->freeFrames))
+			{
 				break;
+			}
 
 			device->destroyTextures.pop();
+			MGVK_UnbindRetiredTexture(device, texture);
+			MGVK_ClearRetiredTarget(device, texture);
 
 			{
 				std::lock_guard lock(device->transferMutex);
@@ -2879,6 +3414,7 @@ static void MGVK_DestroyFrameResources(MGG_GraphicsDevice* device, FrameCounter 
 			{
 				vmaDestroyImage(device->allocator, texture->image, texture->allocation);
 			}
+			MGVK_DestroyOwnedDepthAttachment(device, texture);
 			mg_remove(device->all_textures, texture);
 			delete texture;
 		}
@@ -2946,6 +3482,11 @@ static void MGVK_DestroyFrameResources(MGG_GraphicsDevice* device, FrameCounter 
 		while (device->destroySamplers.size() > 0)
 		{
 			auto sampler = device->destroySamplers.front();
+			if (!free_all && currentFrame - sampler->retiredFrame < device->freeFrames)
+			{
+				break;
+			}
+
 			device->destroySamplers.pop();
 			vkDestroySampler(device->device, sampler->sampler, nullptr);
 			delete sampler;
@@ -2966,7 +3507,7 @@ void MGVK_WaitPendingTransfers(MGG_GraphicsDevice* device, MGG_Texture* texture)
 			continue;
 		}
 
-		vkWaitForFences(device->device, 1, &pending.done, VK_TRUE, UINT64_MAX);
+		MGVK_WaitForCompletedFence(device->device, pending.done);
 
 		vkFreeCommandBuffers(device->device, device->transferPool, 1, &pending.cmd);
 		vmaDestroyBuffer(device->allocator, pending.staging.buffer, pending.staging.allocation);
@@ -2992,6 +3533,8 @@ void MGVK_CleanupPendingTransfers(MGG_GraphicsDevice* device)
 			continue;
 		}
 
+		MGVK_RequireCompletion(res, "vkGetFenceStatus");
+
 		vkFreeCommandBuffers(device->device, device->transferPool, 1, &pending.cmd);
 		vmaDestroyBuffer(device->allocator, pending.staging.buffer, pending.staging.allocation);
 		vkDestroyFence(device->device, pending.done, nullptr);
@@ -3003,7 +3546,7 @@ void MGVK_CleanupPendingTransfers(MGG_GraphicsDevice* device)
 
 	if (reset && transfers.size() == 0)
 	{
-		vkResetCommandPool(device->device, device->transferPool, VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT);
+		MGVK_RequireCompletion(vkResetCommandPool(device->device, device->transferPool, VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT), "vkResetCommandPool");
 	}
 }
 
@@ -3030,7 +3573,7 @@ void MGG_GraphicsDevice_Present(MGG_GraphicsDevice* device, mgint currentFrame, 
 		std::lock_guard lock(device->queueMutex);
 
 		res = vkEndCommandBuffer(frame.commandBuffer);
-		VK_CHECK_RESULT(res);
+		MGVK_RequireCompletion(res, "vkEndCommandBuffer");
 		frame.is_recording = false;
 
 		VkSemaphore waits[] = { frame.imageAcquiredSemaphore };
@@ -3046,6 +3589,7 @@ void MGG_GraphicsDevice_Present(MGG_GraphicsDevice* device, mgint currentFrame, 
 		submitInfo.signalSemaphoreCount = 1;
 		submitInfo.pSignalSemaphores = &swap.renderCompleteSemaphore;
 		res = vkQueueSubmit(device->queue, 1, &submitInfo, frame.completedFence);
+		MGVK_RequireCompletion(res, "vkQueueSubmit");
 
 		VkPresentInfoKHR presentInfo = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
 		presentInfo.waitSemaphoreCount = 1;
@@ -3063,6 +3607,17 @@ void MGG_GraphicsDevice_Present(MGG_GraphicsDevice* device, mgint currentFrame, 
 		MGVK_CleanupPendingTransfers(device);
 	}
 
+	// Recreation may replace the frame vector.
+	frame.image_index = -1;
+	frame.is_rendering = true;
+
+#if defined(__ANDROID__)
+    device->androidFrameReady = false;
+    if (MGVK_AndroidSurfaceInvalid(res))
+        device->androidRecreatePending = true;
+    else if (res != VK_SUBOPTIMAL_KHR)
+        MGVK_RequireCompletion(res, "vkQueuePresentKHR");
+#else
 	if (res == VK_ERROR_OUT_OF_DATE_KHR)
 	{
 		// This will happen if the window is minimized too.
@@ -3084,8 +3639,7 @@ void MGG_GraphicsDevice_Present(MGG_GraphicsDevice* device, mgint currentFrame, 
 		VK_CHECK_RESULT(res);
 	}
 
-	frame.image_index = -1;
-	frame.is_rendering = true;
+#endif
 
 	// Etervale fork: buffers discarded this frame wait in the pending list until no frame in flight can read them
 	// (MGVK_RecycleDiscardedBuffers). Upstream moved them to the free list one Present later, while with three or more
@@ -3100,7 +3654,9 @@ void MGG_GraphicsDevice_Present(MGG_GraphicsDevice* device, mgint currentFrame, 
 	}
 
 	{
-		std::lock_guard lock(device->queueMutex);
+		// Frame preparation may retire textures and acquire transferMutex.
+		std::lock_guard transferLock(device->transferMutex);
+		std::lock_guard queueLock(device->queueMutex);
 
 		// Increment to the next frame.
 		++device->frame;
@@ -3108,8 +3664,14 @@ void MGG_GraphicsDevice_Present(MGG_GraphicsDevice* device, mgint currentFrame, 
 
 		// Get the next swap frame here so that any blocking
 		// waiting for the GPU to finish occurs during Present.
+#if !defined(__ANDROID__)
 		MGVK_PrepareFrame(device);
+#endif
 	}
+#if defined(__ANDROID__)
+    // The retry path may pump lifecycle events and must run outside both locks.
+    MGVK_PrepareFrame(device);
+#endif
 }
 
 void MGG_GraphicsDevice_SetBlendState(MGG_GraphicsDevice* device, MGG_BlendState* state, mgfloat factorR, mgfloat factorG, mgfloat factorB, mgfloat factorA)
@@ -3547,8 +4109,9 @@ static void MGVK_UpdateRenderPass(MGG_GraphicsDevice* device, FrameCounter curre
 		// banded shadow maps are drawn over across frames). Only a target never written starts undefined.
 		device->targets.firstUse[i] = target->writeFrame == (FrameCounter)-1;
 
-		// Mark the targets as being written to this frame.
+		// Rendering into a target also extends its lifetime.
 		target->writeFrame = currentFrame;
+		target->frame = currentFrame;
 	}
 
 	// Lookup the texture set in the cache.
@@ -3891,23 +4454,31 @@ static void MGVK_UpdateRenderPass(MGG_GraphicsDevice* device, FrameCounter curre
 	device->deferredOcclusionQueries.clear();
 }
 
-static const int DefaultPoolSize = 16384;
+// Etervale fork (issue 031): mobile devices allocate smaller descriptor blocks on demand.
+#if defined(__ANDROID__)
+static constexpr int DefaultPoolSize = 256;
+#else
+static constexpr int DefaultPoolSize = 16384;
+#endif
 
 static void MGVK_FillDescriptorSetCache(MGG_GraphicsDevice* device, MGG_Shader* shader)
 {
-	// Pre-fill the free descriptor sets now.
+	assert(shader->poolInfo != nullptr);
+	VkDescriptorPool pool = VK_NULL_HANDLE;
+	MGVK_RequireCompletion(vkCreateDescriptorPool(device->device, shader->poolInfo, nullptr, &pool), "vkCreateDescriptorPool");
+	shader->descriptorPools.push_back(pool);
+	VK_SET_OBJECT_NAME(device->device, pool, VK_OBJECT_TYPE_DESCRIPTOR_POOL, "MGG_Shader.pool (id: %u)", shader->id);
+
 	VkDescriptorSetAllocateInfo alloc_info = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
-	alloc_info.descriptorPool = shader->pool;
+	alloc_info.descriptorPool = pool;
 	alloc_info.descriptorSetCount = 1;
 	alloc_info.pSetLayouts = &shader->setLayout;
 	for (int i = 0; i < DefaultPoolSize; i++)
 	{
 		MGVK_DescriptorInfo* info = new MGVK_DescriptorInfo;
 		info->frame = 0;
+		MGVK_RequireCompletion(vkAllocateDescriptorSets(device->device, &alloc_info, &info->set), "vkAllocateDescriptorSets");
 		shader->freeSets.push(info);
-
-		VkResult res = vkAllocateDescriptorSets(device->device, &alloc_info, &info->set);
-		VK_CHECK_RESULT(res);
 		VK_SET_OBJECT_NAME(device->device, info->set, VK_OBJECT_TYPE_DESCRIPTOR_SET, "MGVK_DescriptorInfo.set (Shader id: %u, index: %d)", shader->id, i);
 	}
 }
@@ -4104,7 +4675,13 @@ static void MGVK_BindShaderResources(MGG_GraphicsDevice* device, FrameCounter cu
 			else if (w.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
 			{
 				int slot = w.dstBinding - 32;
-				((VkDescriptorImageInfo*)w.pImageInfo)->sampler = device->samplers[(mgint)shader->stage][slot]->sampler;
+				auto sampler = device->samplers[(mgint)shader->stage][slot];
+				if (!sampler)
+				{
+					fprintf(stderr, "Missing Vulkan sampler at stage %d slot %d\\n", (int)shader->stage, slot);
+					std::abort();
+				}
+				((VkDescriptorImageInfo*)w.pImageInfo)->sampler = sampler->sampler;
 
 				auto tex = device->textures[(mgint)shader->stage][slot];
 				if (tex)
@@ -4472,9 +5049,12 @@ static void MGVK_UpdatePipeline(MGG_GraphicsDevice* device, VkCommandBuffer comm
 			MGVK_UpdateDescriptors(device, currentFrame, program->pixel, &device->descriptorSets[setCount++], dynamicOffset);
 		}
 
-		// Bind the new descriptor sets.
-		vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-			program->layout, setOffset, setCount, device->descriptorSets, offsetCount, device->dynamicOffsets);
+		// A program without resource bindings needs no descriptor-set bind.
+		if (setCount > 0)
+		{
+			vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+				program->layout, setOffset, setCount, device->descriptorSets, offsetCount, device->dynamicOffsets);
+		}
 
 		// Clear all the dirty flags.
 		device->uniformsDirty = 0;
@@ -4907,7 +5487,7 @@ void MGG_GraphicsDevice_GetBackBufferData(MGG_GraphicsDevice* device, mgint x, m
 
 	MGVK_EndRenderPass(device, frame.commandBuffer);
 
-	VK_CHECK_RESULT(vkEndCommandBuffer(frame.commandBuffer));
+	MGVK_RequireCompletion(vkEndCommandBuffer(frame.commandBuffer), "vkEndCommandBuffer");
 
 	VkPipelineStageFlags waitStages[] = { VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
 
@@ -4922,14 +5502,14 @@ void MGG_GraphicsDevice_GetBackBufferData(MGG_GraphicsDevice* device, mgint x, m
 
 	VkFence flushFence;
 	VkFenceCreateInfo fenceInfo = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-	vkCreateFence(device->device, &fenceInfo, nullptr, &flushFence);
+	MGVK_RequireCompletion(vkCreateFence(device->device, &fenceInfo, nullptr, &flushFence), "vkCreateFence");
 	VK_SET_OBJECT_NAME(device->device, flushFence, VK_OBJECT_TYPE_FENCE, "MGG_GraphicsDevice_GetBackBufferData::flushFence");
 
 	{
 		std::lock_guard lock(device->queueMutex);
-		vkQueueSubmit(device->queue, 1, &flushSubmitInfo, flushFence);
+		MGVK_RequireCompletion(vkQueueSubmit(device->queue, 1, &flushSubmitInfo, flushFence), "vkQueueSubmit");
 	}
-	vkWaitForFences(device->device, 1, &flushFence, VK_TRUE, UINT64_MAX);
+	MGVK_WaitForCompletedFence(device->device, flushFence);
 	vkDestroyFence(device->device, flushFence, nullptr);
 
 	auto srcImage = device->swapchains[frame.image_index].texture->image;
@@ -5426,7 +6006,7 @@ MGG_SamplerState* MGG_SamplerState_Create(MGG_GraphicsDevice* device, MGG_Sample
 	{
 		if (!device->customBorderColorSupported)
 		{
-			samplerInfo.borderColor = VK_BORDER_COLOR_INT_TRANSPARENT_BLACK;
+			samplerInfo.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
 		}
 		else
 		{
@@ -5492,7 +6072,7 @@ MGG_SamplerState* MGG_SamplerState_Create(MGG_GraphicsDevice* device, MGG_Sample
 	}
 
 	VkResult res = vkCreateSampler(device->device, &samplerInfo, nullptr, &state->sampler);
-	VK_CHECK_RESULT(res);
+	MGVK_RequireCompletion(res, "vkCreateSampler");
 
 	state->id = ++device->currentSamplerId;
 	VK_SET_OBJECT_NAME(device->device, state->sampler, VK_OBJECT_TYPE_SAMPLER, "MGG_SamplerState.sampler (id: %llu)", state->id);
@@ -5507,6 +6087,21 @@ void MGG_SamplerState_Destroy(MGG_GraphicsDevice* device, MGG_SamplerState* stat
 
 	if (!state)
 		return;
+
+	// Etervale fork (issue 027): retire after recorded and submitted draws complete.
+	state->retiredFrame = device->frame;
+
+	for (int stage = 0; stage < (int)MGShaderStage::Count; ++stage)
+	{
+		for (int slot = 0; slot < MAX_TEXTURE_SLOTS; ++slot)
+		{
+			if (device->samplers[stage][slot] == state)
+			{
+				device->samplers[stage][slot] = nullptr;
+				device->textureSamplerDirty |= 1u << slot;
+			}
+		}
+	}
 
 	device->destroySamplers.push(state);
 }
@@ -5744,6 +6339,13 @@ void MGG_Buffer_SetData(MGG_GraphicsDevice* device, MGG_Buffer*& buffer, mgint o
 	assert(vertexStride > 0);
 	assert(elementSizeInBytes > 0);
 
+	// Storage buffers are device-local and use MGG_Buffer_SetStorageData, not mapped-memory writes.
+	if (buffer->type == MGBufferType::Storage)
+	{
+		fprintf(stderr, "MGG_Buffer_SetData cannot write a storage buffer\n");
+		std::abort();
+	}
+
 	buffer->dirty = true;
 
 	// If this is a push buffer we don't need to
@@ -5818,6 +6420,9 @@ void MGG_Buffer_SetData(MGG_GraphicsDevice* device, MGG_Buffer*& buffer, mgint o
 			if (device->indexBuffer == last)
 				device->indexBuffer = buffer;
 			break;
+		case MGBufferType::Storage:
+			// Rejected above; storage bindings must never enter the mapped-buffer rename path.
+			std::abort();
 		}
 	}
 
@@ -6147,20 +6752,25 @@ void MGG_Texture_Destroy(MGG_GraphicsDevice* device, MGG_Texture* texture)
 	if (!texture)
 		return;
 
-	if (texture->depthTexture)
-		MGG_Texture_Destroy(device, texture->depthTexture);
+	// Keep private depth attachments with their framebuffer owner.
+	MGVK_UnbindRetiredTexture(device, texture);
 
 	// If this is an externally owned texture (like an external swapchain or image wrapped in a RenderTarget2D).
 	if (texture->isExternal && texture->allocation == VK_NULL_HANDLE)
 	{
-		// Wait for the device to be idle to safely destroy views before the external caller destroys the underlying VkImage.
-		vkDeviceWaitIdle(device->device);
+		// External images retain their synchronous ownership contract.
+		MGVK_RequireCompletion(vkDeviceWaitIdle(device->device), "vkDeviceWaitIdle");
+		MGVK_ClearRetiredTarget(device, texture);
 
 		if (texture->isTarget)
 		{
 			MGVK_DestroyPipelines(device, [texture](const MGVK_PipelineState& s)
 				{
-					for (int i = 0; i < s.targets->set.numTargets; i++)
+					if (!s.targets)
+				{
+					return false;
+				}
+				for (int i = 0; i < s.targets->set.numTargets; i++)
 					{
 						if (s.targets->set.targets[i] == texture)
 						{
@@ -6181,11 +6791,6 @@ void MGG_Texture_Destroy(MGG_GraphicsDevice* device, MGG_Texture* texture)
 					}
 					return false;
 				});
-
-			if (device->pipelineState.targets && device->pipelineState.targets->set.targets[0] == texture)
-			{
-				device->pipelineState.targets = nullptr;
-			}
 		}
 
 		if (texture->target_view != VK_NULL_HANDLE)
@@ -6197,11 +6802,13 @@ void MGG_Texture_Destroy(MGG_GraphicsDevice* device, MGG_Texture* texture)
 			vkDestroyImageView(device->device, texture->view, nullptr);
 		}
 
+		MGVK_DestroyOwnedDepthAttachment(device, texture);
 		delete texture;
 		return;
 	}
 
-	// Queue the texture for later destruction.
+	// The texture and its private attachment retire together.
+	texture->retiredFrame = device->frame;
 	device->destroyTextures.push(texture);
 }
 
@@ -6309,10 +6916,10 @@ void MGG_Texture_SetData(MGG_GraphicsDevice* device, MGG_Texture* texture, mgint
 		VkFenceCreateInfo fenceCreateInfo = {};
 		fenceCreateInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
 		fenceCreateInfo.flags = 0;
-		vkCreateFence(device->device, &fenceCreateInfo, nullptr, &transfer.done);
+		MGVK_RequireCompletion(vkCreateFence(device->device, &fenceCreateInfo, nullptr, &transfer.done), "vkCreateFence");
 		VK_SET_OBJECT_NAME(device->device, transfer.done, VK_OBJECT_TYPE_FENCE, "MGVK_Transfer.done");
 
-		vkEndCommandBuffer(cmd);
+		MGVK_RequireCompletion(vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
 
 		std::lock_guard lock2(device->queueMutex);
 		VkSubmitInfo submit = {};
@@ -6321,7 +6928,7 @@ void MGG_Texture_SetData(MGG_GraphicsDevice* device, MGG_Texture* texture, mgint
 		submit.commandBufferCount = 1;
 		submit.pCommandBuffers = &cmd;
 		submit.signalSemaphoreCount = 0;
-		vkQueueSubmit(device->queue, 1, &submit, transfer.done);
+		MGVK_RequireCompletion(vkQueueSubmit(device->queue, 1, &submit, transfer.done), "vkQueueSubmit");
 
 		device->pendingTransfers.push_back(transfer);
 	}
@@ -6678,7 +7285,6 @@ MGG_Shader* MGG_Shader_Create(MGG_GraphicsDevice* device, MGShaderStage stage, m
 		VK_CHECK_RESULT(res);
 
 		shader->poolInfo = nullptr;
-		shader->pool = nullptr;
 		shader->writes = nullptr;
 		MGVK_CreateComputePipeline(device, shader);
 		return shader;
@@ -6721,13 +7327,11 @@ MGG_Shader* MGG_Shader_Create(MGG_GraphicsDevice* device, MGShaderStage stage, m
 		shader->poolInfo->poolSizeCount = layoutBindings.size();
 		shader->poolInfo->pPoolSizes = pool_sizes;
 
-		res = vkCreateDescriptorPool(device->device, shader->poolInfo, nullptr, &shader->pool);
-		VK_CHECK_RESULT(res);
-		VK_SET_OBJECT_NAME(device->device, shader->pool, VK_OBJECT_TYPE_DESCRIPTOR_POOL, "MGG_Shader.pool (id: %u)", shader->id);
 	}
 
-	// Pre-fill the free descriptor sets now.
+#if !defined(__ANDROID__)
 	MGVK_FillDescriptorSetCache(device, shader);
+#endif
 
 	// Prepare the write descriptor set for updates at runtime. (Etervale fork: storage buffers take a buffer info too.)
 	size_t bufferBindings = 0;
@@ -6850,23 +7454,39 @@ MGG_Shader* MGG_Shader_Create(MGG_GraphicsDevice* device, MGShaderStage stage, m
 	return shader;
 }
 
-void MGG_Shader_Destroy(MGG_GraphicsDevice* device, MGG_Shader* shader)
+// Etervale fork: called only after the retirement frame has completed, or after an idle drain.
+static void MGVK_DestroyRetiredShader(MGG_GraphicsDevice* device, MGG_Shader* shader)
 {
-	assert(device != nullptr);
-	assert(shader != nullptr);
+	// Programs own the graphics pipeline layouts and are referenced by the pipeline cache.
+	for (auto it = device->shader_programs.begin(); it != device->shader_programs.end();)
+	{
+		auto program = it->second;
+		if (program->vertex != shader && program->pixel != shader)
+		{
+			++it;
+			continue;
+		}
+		MGVK_DestroyPipelines(device, [program](const MGVK_PipelineState& state)
+		{
+			return state.program == program;
+		});
+		if (device->pipelineState.program == program)
+		{
+			device->pipelineState.program = nullptr;
+			device->pipelineStateDirty = true;
+			device->shaderDirty = true;
+		}
+		vkDestroyPipelineLayout(device->device, program->layout, nullptr);
+		delete program;
+		it = device->shader_programs.erase(it);
+	}
 
-	if (!shader)
-		return;
-
-	// Etervale fork: a compute shader's pipeline may still run in a frame in flight; effects are disposed rarely, so the
-	// device is waited once rather than the pipeline queued for later destruction.
 	if (shader->computePipeline != VK_NULL_HANDLE)
 	{
-		vkDeviceWaitIdle(device->device);
+		if (device->lastComputePipeline == shader->computePipeline)
+			device->lastComputePipeline = VK_NULL_HANDLE;
 		vkDestroyPipeline(device->device, shader->computePipeline, nullptr);
 		vkDestroyPipelineLayout(device->device, shader->computeLayout, nullptr);
-		if (device->shaders[(mgint)MGShaderStage::Compute] == shader)
-			device->shaders[(mgint)MGShaderStage::Compute] = nullptr;
 	}
 
 	delete [] shader->bufferInfo;
@@ -6875,7 +7495,6 @@ void MGG_Shader_Destroy(MGG_GraphicsDevice* device, MGG_Shader* shader)
 
 	for (auto pair : shader->usedSets)
 	{
-		//vkFreeDescriptorSets(device->device, shader->pool, 1, &pair.second->set);
 		delete pair.second;
 	}
 
@@ -6884,13 +7503,12 @@ void MGG_Shader_Destroy(MGG_GraphicsDevice* device, MGG_Shader* shader)
 		auto free = shader->freeSets.front();
 		shader->freeSets.pop();
 
-		//vkFreeDescriptorSets(device->device, shader->pool, 1, &free->set);
 		delete free;
 	}
 
+	for (auto pool : shader->descriptorPools)
+		vkDestroyDescriptorPool(device->device, pool, nullptr);
 	vkDestroyDescriptorSetLayout(device->device, shader->setLayout, nullptr);
-
-	vkDestroyDescriptorPool(device->device, shader->pool, nullptr);
 	if (shader->poolInfo)
 	{
 		delete [] shader->poolInfo->pPoolSizes;
@@ -6899,8 +7517,47 @@ void MGG_Shader_Destroy(MGG_GraphicsDevice* device, MGG_Shader* shader)
 
 	vkDestroyShaderModule(device->device, shader->module, nullptr);
 
-	mg_remove(device->all_shaders, shader);
 	delete shader;
+}
+
+static void MGVK_DestroyRetiredShaders(MGG_GraphicsDevice* device, FrameCounter currentFrame, bool freeAll)
+{
+	while (!device->destroyShaders.empty())
+	{
+		auto shader = device->destroyShaders.front();
+		if (!freeAll && currentFrame - shader->retiredFrame < device->freeFrames)
+			break;
+		device->destroyShaders.pop();
+		MGVK_DestroyRetiredShader(device, shader);
+	}
+}
+
+void MGG_Shader_Destroy(MGG_GraphicsDevice* device, MGG_Shader* shader)
+{
+	assert(device != nullptr);
+	assert(shader != nullptr);
+	if (!shader)
+		return;
+
+	// Ignore subsequent descriptor recycling for this shader. Its sets remain alive until the GPU completes.
+	mg_remove(device->all_shaders, shader);
+	const int stage = (int)shader->stage;
+	if (device->shaders[stage] == shader)
+	{
+		device->shaders[stage] = nullptr;
+		if (shader->stage != MGShaderStage::Compute)
+			device->shaderDirty = true;
+	}
+	auto program = device->pipelineState.program;
+	if (program && (program->vertex == shader || program->pixel == shader))
+	{
+		device->pipelineState.program = nullptr;
+		device->pipelineStateDirty = true;
+		device->shaderDirty = true;
+	}
+	// Previously recorded commands retain their pipeline and descriptor handles; do not mutate them.
+	shader->retiredFrame = device->frame;
+	device->destroyShaders.push(shader);
 }
 
 MGG_OcclusionQuery* MGG_OcclusionQuery_Create(MGG_GraphicsDevice* device)
@@ -6931,7 +7588,7 @@ void MGG_OcclusionQuery_Destroy(MGG_GraphicsDevice* device, MGG_OcclusionQuery* 
 
 	if (query->queryPool != VK_NULL_HANDLE)
 	{
-		vkDeviceWaitIdle(device->device);
+		MGVK_RequireCompletion(vkDeviceWaitIdle(device->device), "vkDeviceWaitIdle");
 		vkDestroyQueryPool(device->device, query->queryPool, nullptr);
 	}
 
@@ -6970,21 +7627,21 @@ void MGG_OcclusionQuery_End(MGG_GraphicsDevice* device, MGG_OcclusionQuery* quer
     query->inBeginEndBlock = false;
 
     MGVK_EndRenderPass(device, frame.commandBuffer);
-    VK_CHECK_RESULT(vkEndCommandBuffer(frame.commandBuffer));
+    MGVK_RequireCompletion(vkEndCommandBuffer(frame.commandBuffer), "vkEndCommandBuffer");
 
     VkFence fence;
     VkFenceCreateInfo fenceInfo = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-    VK_CHECK_RESULT(vkCreateFence(device->device, &fenceInfo, nullptr, &fence));
+    MGVK_RequireCompletion(vkCreateFence(device->device, &fenceInfo, nullptr, &fence), "vkCreateFence");
 
     VkSubmitInfo submitInfo = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
     submitInfo.commandBufferCount = 1;
     submitInfo.pCommandBuffers = &frame.commandBuffer;
 	{
 		std::lock_guard lock(device->queueMutex);
-		VK_CHECK_RESULT(vkQueueSubmit(device->queue, 1, &submitInfo, fence));
+		MGVK_RequireCompletion(vkQueueSubmit(device->queue, 1, &submitInfo, fence), "vkQueueSubmit");
 	}
 
-    VK_CHECK_RESULT(vkWaitForFences(device->device, 1, &fence, VK_TRUE, UINT64_MAX));
+    MGVK_WaitForCompletedFence(device->device, fence);
     vkDestroyFence(device->device, fence, nullptr);
 
 	MGVK_BeginCommandBuffer(frame.commandBuffer);
@@ -7157,7 +7814,7 @@ MG_EXPORT void MGG_GraphicsDevice_GetNativeHandles(const MGG_GraphicsDevice* dev
 // MGG.EnsureRuntimeVersion) checks before anything else: a library built from other sources (the official package, or
 // a stale build of the fork) would fail later at the first missing export, or worse, call an export whose arguments
 // changed. Bumped with every change of an exported function (monogame/issues/002-runtime-version.md).
-#define MGVK_ETERVALE_RUNTIME_VERSION 7
+#define MGVK_ETERVALE_RUNTIME_VERSION 12
 
 MG_EXPORT mgint MGG_Etervale_RuntimeVersion()
 {
@@ -7237,9 +7894,25 @@ MG_EXPORT mgint MGG_GraphicsDevice_GetPipelineStatistics(MGG_GraphicsDevice* dev
 // A pool holds `count` 64-bit timestamps. Reset a range at the start of a frame (outside any render pass), write
 // timestamps between draws, and read them back a few frames later without waiting.
 
+// Subtract raw timestamps modulo the counter width.
+static constexpr uint64_t MGVK_ElapsedTimestampTicks(uint64_t begin, uint64_t end, uint32_t bits)
+{
+	const uint64_t delta = end - begin;
+	return bits == 64 ? delta : delta & ((uint64_t(1) << bits) - 1);
+}
+
+static_assert(MGVK_ElapsedTimestampTicks(10, 25, 32) == 15);
+static_assert(MGVK_ElapsedTimestampTicks(0xFFFFFFFEu, 3, 32) == 5);
+static_assert(MGVK_ElapsedTimestampTicks(0xFFFFFFFFFFFFFFFEull, 3, 64) == 5);
+
 MG_EXPORT void* MGG_TimestampPool_Create(MGG_GraphicsDevice* device, mguint count)
 {
 	assert(device != nullptr);
+	if (count == 0 || device->timestampValidBits == 0 || device->timestampValidBits > 64 ||
+		!(device->deviceProperties.limits.timestampPeriod > 0.0f))
+	{
+		return nullptr;
+	}
 	VkQueryPoolCreateInfo info = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
 	info.queryType = VK_QUERY_TYPE_TIMESTAMP;
 	info.queryCount = count;
@@ -7254,7 +7927,7 @@ MG_EXPORT void MGG_TimestampPool_Destroy(MGG_GraphicsDevice* device, void* pool)
 	assert(device != nullptr);
 	if (pool == nullptr)
 		return;
-	vkDeviceWaitIdle(device->device);
+	MGVK_RequireCompletion(vkDeviceWaitIdle(device->device), "vkDeviceWaitIdle");
 	vkDestroyQueryPool(device->device, (VkQueryPool)pool, nullptr);
 }
 
@@ -7284,6 +7957,26 @@ MG_EXPORT mgbool MGG_TimestampPool_Read(MGG_GraphicsDevice* device, void* pool, 
 	VkResult result = vkGetQueryPoolResults(device->device, (VkQueryPool)pool, first, count,
 		count * sizeof(mgulong), ticks, sizeof(mgulong), VK_QUERY_RESULT_64_BIT);
 	return result == VK_SUCCESS;
+}
+
+MG_EXPORT mgbool MGG_TimestampPool_ReadElapsed(MGG_GraphicsDevice* device, void* pool, mguint first, mgulong* ticks)
+{
+	assert(device != nullptr);
+	if (pool == nullptr || ticks == nullptr || device->timestampValidBits == 0 || device->timestampValidBits > 64)
+	{
+		return false;
+	}
+
+	mgulong pair[2] = {};
+	const VkResult result = vkGetQueryPoolResults(device->device, (VkQueryPool)pool, first, 2,
+		sizeof(pair), pair, sizeof(mgulong), VK_QUERY_RESULT_64_BIT);
+	if (result != VK_SUCCESS)
+	{
+		return false;
+	}
+
+	*ticks = MGVK_ElapsedTimestampTicks(pair[0], pair[1], device->timestampValidBits);
+	return true;
 }
 
 MG_EXPORT mgfloat MGG_TimestampPool_GetPeriod(MGG_GraphicsDevice* device)
@@ -7455,7 +8148,7 @@ MG_EXPORT void MGG_FrameCapture_Stop(MGG_GraphicsDevice* device)
 {
 	assert(device != nullptr);
 	device->captureEnabled = false;
-	vkDeviceWaitIdle(device->device);
+	MGVK_RequireCompletion(vkDeviceWaitIdle(device->device), "vkDeviceWaitIdle");
 	for (auto& slot : device->captureSlots)
 		MGVK_ReleaseCaptureSlot(device, slot);
 	device->captureSlots.clear();
@@ -7748,23 +8441,23 @@ static void MGVK_UploadStorageOffThread(MGG_GraphicsDevice* device, MGG_Buffer* 
 	poolInfo.queueFamilyIndex = device->graphicsQueueFamily;
 	VkCommandPool pool;
 	res = vkCreateCommandPool(device->device, &poolInfo, nullptr, &pool);
-	VK_CHECK_RESULT(res);
+	MGVK_RequireCompletion(res, "vkCreateCommandPool");
 	VkCommandBufferAllocateInfo cmdInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
 	cmdInfo.commandPool = pool;
 	cmdInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
 	cmdInfo.commandBufferCount = 1;
 	VkCommandBuffer cmd;
 	res = vkAllocateCommandBuffers(device->device, &cmdInfo, &cmd);
-	VK_CHECK_RESULT(res);
+	MGVK_RequireCompletion(res, "vkAllocateCommandBuffers");
 	VkCommandBufferBeginInfo beginInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
 	beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-	vkBeginCommandBuffer(cmd, &beginInfo);
+	MGVK_RequireCompletion(vkBeginCommandBuffer(cmd, &beginInfo), "vkBeginCommandBuffer");
 	MGVK_RecordStorageUpload(cmd, buffer, staging.buffer, offset, dataBytes);
-	vkEndCommandBuffer(cmd);
+	MGVK_RequireCompletion(vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
 
 	VkFenceCreateInfo fenceInfo = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
 	VkFence done;
-	vkCreateFence(device->device, &fenceInfo, nullptr, &done);
+	MGVK_RequireCompletion(vkCreateFence(device->device, &fenceInfo, nullptr, &done), "vkCreateFence");
 	VK_SET_OBJECT_NAME(device->device, done, VK_OBJECT_TYPE_FENCE, "MGG_Buffer_SetStorageData.offThreadDone");
 	{
 		std::lock_guard lock(device->queueMutex);
@@ -7772,9 +8465,9 @@ static void MGVK_UploadStorageOffThread(MGG_GraphicsDevice* device, MGG_Buffer* 
 		submit.commandBufferCount = 1;
 		submit.pCommandBuffers = &cmd;
 		res = vkQueueSubmit(device->queue, 1, &submit, done);
-		VK_CHECK_RESULT(res);
+		MGVK_RequireCompletion(res, "vkQueueSubmit");
 	}
-	vkWaitForFences(device->device, 1, &done, VK_TRUE, UINT64_MAX);
+	MGVK_WaitForCompletedFence(device->device, done);
 
 	vkDestroyFence(device->device, done, nullptr);
 	vkDestroyCommandPool(device->device, pool, nullptr);
@@ -7820,17 +8513,17 @@ MG_EXPORT void MGG_Buffer_SetStorageData(MGG_GraphicsDevice* device, MGG_Buffer*
 	transfer.cmd = MGVK_BeginNewCommandBuffer(device, device->transferPool);
 	transfer.staging = staging;
 	MGVK_RecordStorageUpload(transfer.cmd, buffer, staging.buffer, offset, dataBytes);
-	vkEndCommandBuffer(transfer.cmd);
+	MGVK_RequireCompletion(vkEndCommandBuffer(transfer.cmd), "vkEndCommandBuffer");
 
 	VkFenceCreateInfo fenceInfo = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-	vkCreateFence(device->device, &fenceInfo, nullptr, &transfer.done);
+	MGVK_RequireCompletion(vkCreateFence(device->device, &fenceInfo, nullptr, &transfer.done), "vkCreateFence");
 	VK_SET_OBJECT_NAME(device->device, transfer.done, VK_OBJECT_TYPE_FENCE, "MGG_Buffer_SetStorageData.done");
 	{
 		std::lock_guard lock2(device->queueMutex);
 		VkSubmitInfo submit = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
 		submit.commandBufferCount = 1;
 		submit.pCommandBuffers = &transfer.cmd;
-		vkQueueSubmit(device->queue, 1, &submit, transfer.done);
+		MGVK_RequireCompletion(vkQueueSubmit(device->queue, 1, &submit, transfer.done), "vkQueueSubmit");
 	}
 	device->pendingTransfers.push_back(transfer);
 }

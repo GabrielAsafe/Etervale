@@ -19,7 +19,7 @@ internal static unsafe partial class MGG
     /// The interface version of monogame/runtime this framework is written for (MGVK_ETERVALE_RUNTIME_VERSION in
     /// MGG_Vulkan.cpp). Both change together, with every change of an exported function.
     /// </summary>
-    internal const int EtervaleRuntimeVersion = 7;
+    internal const int EtervaleRuntimeVersion = 12;
 
     [DllImport(MGP.MonoGameNativeDLL, EntryPoint = "MGG_Etervale_RuntimeVersion", ExactSpelling = true)]
     private static extern int Etervale_RuntimeVersion();
@@ -70,6 +70,10 @@ internal static unsafe partial class MGG
 
     #endregion
 
+    // Etervale fork (issue 023): multisample support for the colour and depth attachments.
+    [DllImport(MGP.MonoGameNativeDLL, EntryPoint = "MGG_GraphicsDevice_GetRenderTarget2DMultiSampleCount", ExactSpelling = true)]
+    internal static extern int GraphicsDevice_GetRenderTarget2DMultiSampleCount(MGG_GraphicsDevice* device, SurfaceFormat color, DepthFormat depth, int requested);
+
     #region GPU timestamps (issue 004)
 
     [DllImport(MGP.MonoGameNativeDLL, EntryPoint = "MGG_TimestampPool_Create", ExactSpelling = true)]
@@ -86,6 +90,9 @@ internal static unsafe partial class MGG
 
     [DllImport(MGP.MonoGameNativeDLL, EntryPoint = "MGG_TimestampPool_Read", ExactSpelling = true)]
     public static extern byte TimestampPool_Read(MGG_GraphicsDevice* device, nint pool, uint first, uint count, ulong* ticks);
+
+    [DllImport(MGP.MonoGameNativeDLL, EntryPoint = "MGG_TimestampPool_ReadElapsed", ExactSpelling = true)]
+    public static extern byte TimestampPool_ReadElapsed(MGG_GraphicsDevice* device, nint pool, uint first, ulong* ticks);
 
     [DllImport(MGP.MonoGameNativeDLL, EntryPoint = "MGG_TimestampPool_GetPeriod", ExactSpelling = true)]
     public static extern float TimestampPool_GetPeriod(MGG_GraphicsDevice* device);
