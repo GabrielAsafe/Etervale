@@ -9,6 +9,8 @@ internal sealed class MobileControlEditor
     private Vector2 _dragStart;
     private bool _dragging;
     private bool _dragRight;
+    private int _dragIndex = -1;
+    public bool Individual { get; private set; }
     private long _editDevice;
     private long _editFinger;
     private bool _layoutSaved;
@@ -63,7 +65,8 @@ internal sealed class MobileControlEditor
         }
         if (_dragging && _editDevice == contact.Device && _editFinger == contact.Finger)
         {
-            Layout = _dragStartLayout.Drag(width, height, _dragRight, point - _dragStart);
+            Layout = _dragIndex >= 0 ? _dragStartLayout.DragControl(width, height, _dragIndex, point - _dragStart)
+                : _dragStartLayout.Drag(width, height, _dragRight, GroupDelta(point - _dragStart));
             if (contact.Phase == TouchPhase.Up)
             {
                 _dragging = false;
@@ -74,7 +77,7 @@ internal sealed class MobileControlEditor
         {
             return true;
         }
-        for (var index = 0; index < 3; index++)
+        for (var index = 0; index < 7; index++)
         {
             if (!MobileControlLayout.EditorButton(width, height, index).Contains((int)point.X, (int)point.Y))
             {
@@ -84,6 +87,22 @@ internal sealed class MobileControlEditor
             {
                 Layout = default;
             }
+            else if (index == 3)
+            {
+                Layout = Layout.NextSize();
+            }
+            else if (index == 4)
+            {
+                Layout = Layout.NextOpacity();
+            }
+            else if (index == 5)
+            {
+                Individual = !Individual;
+            }
+            else if (index == 6)
+            {
+                Layout = Layout with { LeftHanded = !Layout.LeftHanded };
+            }
             else
             {
                 EndEditing(index == 0);
@@ -91,7 +110,12 @@ internal sealed class MobileControlEditor
             return true;
         }
         // Drag either half as a group; an editing contact never reaches the world pointer.
-        _dragRight = point.X >= width / 2f;
+        _dragIndex = Individual ? Layout.Hit(width, height, new Point((int)point.X, (int)point.Y)) : -1;
+        if (Individual && _dragIndex < 0)
+        {
+            return true;
+        }
+        _dragRight = (point.X >= width / 2f) != Layout.LeftHanded;
         _dragStart = point;
         _dragStartLayout = Layout;
         _editDevice = contact.Device;
@@ -100,9 +124,20 @@ internal sealed class MobileControlEditor
         return true;
     }
 
+    private Vector2 GroupDelta(Vector2 delta)
+    {
+        if (_dragStartLayout.LeftHanded)
+        {
+            delta.X = -delta.X;
+        }
+        return delta;
+    }
+
     public void Reset()
     {
         Editing = false;
+        Individual = false;
+        _dragIndex = -1;
         _dragging = false;
         _editFinished = false;
         _layoutSaved = false;

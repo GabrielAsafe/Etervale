@@ -11,6 +11,7 @@ using PristonTale.Engine3D.Physics;
 using PristonTale.Engine3D.Rendering;
 using PristonTale.Gameplay.Combat;
 using PristonTale.Gameplay.UI.Widgets;
+using PristonTale.Gameplay.UI.Input;
 using PristonTale.Gameplay.Audio;
 using PristonTale.Gameplay.World.Remote;
 using PristonTale.Gameplay.World.Streaming;
@@ -45,7 +46,8 @@ public sealed partial class GameScene
         }
 
         var input = MobileMove;
-        var wanted = input.LengthSquared() > 0.0001f && CameraInputEnabled && !MovementLocked && !KeyboardCaptured
+        var combat = MobileShortcutAction.Attack | MobileShortcutAction.Skill;
+        var wanted = ((MobileActions | MobileHeld) & combat) == 0 && input.LengthSquared() > 0.0001f && CameraInputEnabled && !MovementLocked && !KeyboardCaptured
             && !SelfCasting && !SelfStunned && !_selfAttacking && !_playerController.LocomotionFrozen && _pendingCast is null
             && mouse.LeftButton == ButtonState.Released && mouse.RightButton == ButtonState.Released;
         if (!wanted)
@@ -122,13 +124,14 @@ public sealed partial class GameScene
         }
 
         UpdateMobileMovement(mouse);
+        UpdateMobileCombat(mouse);
 
-        if (!WorldClicksBlocked && RightAttackEnabled && mouse.RightButton == ButtonState.Pressed
+        if (!MobileControls && !WorldClicksBlocked && RightAttackEnabled && mouse.RightButton == ButtonState.Pressed
             && _lastMouseState.RightButton == ButtonState.Released && TryPickAttackTarget(mouse, rightButton: true))
         {
             _hasMoveTarget = false;
         }
-        else if (!WorldClicksBlocked && !RightAttackEnabled && mouse.RightButton == ButtonState.Pressed
+        else if (!MobileControls && !WorldClicksBlocked && !RightAttackEnabled && mouse.RightButton == ButtonState.Pressed
             && _lastMouseState.RightButton == ButtonState.Released && !SelfCasting)
         {
             EndSkillTrace();
@@ -137,7 +140,7 @@ public sealed partial class GameScene
 
         UpdateActionKeys(gameTime);
         UpdateRunMode(mouse);
-        if (!WorldClicksBlocked && mouse.LeftButton == ButtonState.Pressed && _lastMouseState.LeftButton == ButtonState.Released)
+        if (!MobileControls && !WorldClicksBlocked && mouse.LeftButton == ButtonState.Pressed && _lastMouseState.LeftButton == ButtonState.Released)
         {
             var nowMs = gameTime.TotalGameTime.TotalMilliseconds;
             var doubleClick = (nowMs - _lastLeftClickMs) <= DoubleClickMs;
@@ -167,7 +170,7 @@ public sealed partial class GameScene
             }
         }
 
-        if (_attackInput.Release(mouse.LeftButton == ButtonState.Pressed, mouse.RightButton == ButtonState.Pressed) is { } release)
+        if (_attackInput.Release(ActionHeld(mouse, false), ActionHeld(mouse, true)) is { } release)
         {
             SendAttackIntent(release);
         }
@@ -243,6 +246,11 @@ public sealed partial class GameScene
             return false;
         }
 
+        return BeginLootApproach(id, position);
+    }
+
+    private bool BeginLootApproach(Guid id, Vector3 position)
+    {
         var feet = PlayerFeet;
         if (!GroundTraversal.CanReachSurface(feet, position, _groundFloorQuery))
         {
@@ -317,14 +325,16 @@ public sealed partial class GameScene
         return true;
     }
 
-    private bool TryCursorRay(MouseState mouse, out Ray ray)
+    private bool TryCursorRay(MouseState mouse, out Ray ray) => TryCursorRay(mouse.Position, out ray);
+
+    private bool TryCursorRay(Point point, out Ray ray)
     {
         return CursorPicking.TryCreateRay(
             _graphicsDevice.Viewport,
             _camera.Projection,
             _camera.View,
             _camera.Position,
-            mouse.Position,
+            point,
             out ray);
     }
 
@@ -342,6 +352,11 @@ public sealed partial class GameScene
         {
             return false;
         }
+        return InteractWithTarget(entityId, kind, rightButton, ShiftHeld(Keyboard.GetState()));
+    }
+
+    private bool InteractWithTarget(ulong entityId, EntityKind kind, bool rightButton, bool automatic)
+    {
         // A seller is approached and its shop opened as an NPC's dialog is; another player is approached for the buttons
         // under its portrait, unless the castle's battle zone lets the two fight (the server decides).
         if (kind is EntityKind.Npc || kind == EntityKind.Player && !Fights(entityId))
@@ -364,7 +379,6 @@ public sealed partial class GameScene
         _lootInteraction.Cancel();
         _targetSelection.Trace(entityId);
 
-        var automatic = ShiftHeld(Keyboard.GetState());
         SendAttackIntent(_attackInput.Press(entityId, automatic, rightButton));
         return true;
     }
@@ -417,6 +431,15 @@ public sealed partial class GameScene
     {
         var mouse = Mouse.GetState();
         HoveredDropId = Guid.Empty;
+        if (MobileControls && _mobileDropId != Guid.Empty)
+        {
+            if (_groundLoot is not null && _groundLoot.TryGet(_mobileDropId, out _))
+            {
+                HoveredDropId = _mobileDropId;
+                return;
+            }
+            _mobileDropId = Guid.Empty;
+        }
         if (_groundLoot is not null && _camera is not null && !PointerCaptured && CameraInputEnabled && TryCursorRay(mouse, out var ray)
             && _groundLoot.Pick(mouse.Position, ray, out var id, out _, ShowAllDropLabels))
         {

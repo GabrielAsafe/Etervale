@@ -214,7 +214,7 @@ public sealed partial class GameplayHud : IDisposable
     public void ObserveChat(PristonTale.Client.Net.Presence.PresenceUpdate update) => _chat.Observe(update, _clock.Elapsed.TotalMilliseconds);
 
     // The input line has the keyboard: game keys must not act on typed letters.
-    public bool KeyboardCaptured => _chat.KeyboardCaptured;
+    public bool KeyboardCaptured => _chat.KeyboardCaptured || _context.PlatformInput is not null && (_countBox.IsOpen || _personalShop.SignOpen || _clanWindow.Typing);
 
     // Where a speaker's bubble hangs on screen, from the scene; null when the speaker is not drawn.
     public Func<ulong, HudOverheadPoint?> Overhead { get; set; } = static _ => null;
@@ -406,6 +406,7 @@ public sealed partial class GameplayHud : IDisposable
 
     internal void Update(OwnerState state, KeyboardState keyboard, MouseState mouse, double elapsedSeconds = 1)
     {
+        MobileCombatActions = default;
         _sprites.Update();
         _icons.Update();
         _progression.Update();
@@ -498,18 +499,20 @@ public sealed partial class GameplayHud : IDisposable
         {
             _syncedSkills = state.Skills;
             _bindings.SyncLearned(SkillClasses.Get(_class).Skills, state.Skills);
+            RestoreMobileSkillProfile();
         }
 
         if (_context.Presentation.AwaitingConfirmation)
         {
+            SyncMobileTextInput(false);
             PointerCaptured = true;
             _previousKeyboard = keyboard;
             _previousMouse = mouse;
             return;
         }
 
-        _hoveredButton = ButtonAt(design);
-        _hoveredToggle = ToggleAt(design);
+        _hoveredButton = MobileCompactShown ? null : ButtonAt(design);
+        _hoveredToggle = MobileCompactShown ? null : ToggleAt(design);
         UpdateHelpPet(state, layout, pointer, design, mouse, _clock.Elapsed.TotalMilliseconds);
         UpdateHelp(state);
         var clicked = mouse.LeftButton == ButtonState.Pressed && _previousMouse.LeftButton == ButtonState.Released;
@@ -605,7 +608,9 @@ public sealed partial class GameplayHud : IDisposable
         var skillOrigin = PanelOrigin(layout, _skillSlide);
         _skills.RefreshRanks(_state);
         var hoveredSkill = _skillSlide.FullyOpen && _skillMaster == 0 ? _skills.HoveredSkill(skillOrigin, pointer) : 0;
-        _bindings.Update(typing ? default : keyboard, mouse, hoveredSkill);
+        SyncMobileSkillPanel();
+        _bindings.Update(typing ? default : keyboard, mouse, hoveredSkill, MobileSkillPanelAllowed);
+        SyncMobileTextInput(clicked, pointer, layout);
         PointerCaptured = clickTaken || Captures(layout, pointer, design) || _chat.Window.Contains(layout, pointer, SideWindowOpen) || _inventory.Dragging != Guid.Empty || _warehouse.Dragging != Guid.Empty;
         _inventory.PickupLocked = PlayerActing || storedCarried;
         _inventory.ActionStarts = PlayerActionStarts;
@@ -642,7 +647,7 @@ public sealed partial class GameplayHud : IDisposable
     public bool HoldsPlayer => ModalOpen || ServiceWindowOpen(blockingOnly: false) || _skillMaster != 0 || _personalShop.Selling;
 
     internal bool MobileSticksAllowed => !HoldsPlayer && !SideWindowOpen && !_systemMenu && !_settingsOpen
-        && !KeyboardCaptured && !PlayerDead && _inventory.Dragging == Guid.Empty && _warehouse.Dragging == Guid.Empty;
+        && !KeyboardCaptured && !_questWindow.Open && !_partyWindow.Open && !PlayerDead && _inventory.Dragging == Guid.Empty && _warehouse.Dragging == Guid.Empty;
 
     private bool MinimapShown => _mapVisible && !World.MapHidden;
 
@@ -699,6 +704,10 @@ public sealed partial class GameplayHud : IDisposable
         {
             _skills.Draw(_painter, PanelOrigin(layout, _skillSlide), pointer, _state, _bindings, _skillMaster, pressed, _skillSlide.FullyOpen,
                 Cooldowns, SkillClockMs);
+            if (MobileSkillPanelAllowed)
+            {
+                DrawMobileSkillSlots(layout, true);
+            }
         }
 
         if (_inventorySlide.Visible)
@@ -731,10 +740,18 @@ public sealed partial class GameplayHud : IDisposable
 
         _painter.Flush();
         var left = _bindings.LeftSkillId == HudSkillBindings.BasicAttackId;
-        _bar.Draw(_painter, layout, _state, new HudBarView(World.TimeOfDay, World.Running, _mapVisible, left, RightAttackEnabled,
-            _hoveredButton, pressed && _hoveredButton is not null, _hoveredToggle));
-        _inventoryPanel.DrawBelt(_painter, HudInventoryLayout.Origin(layout), _state, _inventory, _icons);
-        _skillHud.DrawSockets(_painter, layout.BottomOffset, _bindings.LeftSkillId, _bindings.RightSkillId, Cooldowns, SkillClockMs);
+        var barView = new HudBarView(World.TimeOfDay, World.Running, _mapVisible, left, RightAttackEnabled,
+            _hoveredButton, pressed && _hoveredButton is not null, _hoveredToggle);
+        if (MobileCompactShown)
+        {
+            DrawMobileCompact(layout, barView);
+        }
+        else
+        {
+            _bar.Draw(_painter, layout, _state, barView);
+            _inventoryPanel.DrawBelt(_painter, HudInventoryLayout.Origin(layout), _state, _inventory, _icons);
+            _skillHud.DrawSockets(_painter, layout.BottomOffset, _bindings.LeftSkillId, _bindings.RightSkillId, Cooldowns, SkillClockMs);
+        }
         if (Statuses is not null && SelfId != 0)
         {
             _skillHud.DrawBuffs(_painter, _premiumKeeps.With(Statuses.For(SelfId), PremiumTimers, SkillClockMs), SkillClockMs);
@@ -747,7 +764,10 @@ public sealed partial class GameplayHud : IDisposable
         _skillHud.DrawQuestTimer(_painter, _questView, QuestTimeLeftMs);
 
         StringEffect.Draw(_painter, layout);
-        _bar.DrawHoverText(_painter, layout, _state, pointer);
+        if (!MobileCompactShown)
+        {
+            _bar.DrawHoverText(_painter, layout, _state, pointer);
+        }
         if (_systemMenu)
         {
             HudSystemMenu.Draw(_painter, layout, pointer);

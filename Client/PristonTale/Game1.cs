@@ -13,6 +13,7 @@ using Microsoft.Xna.Framework.Input;
 using PristonTale.Gameplay.Screens;
 using PristonTale.Gameplay.Screens.Framework;
 using PristonTale.Gameplay.UI.Input;
+using PristonTale.Gameplay.UI.Widgets;
 using PristonTale.Assets;
 using PristonTale.Protocol.Transport;
 
@@ -32,6 +33,7 @@ public class Game1 : Game
     private Task _shutdown;
     private readonly CancellationToken _shutdownRequested;
     private readonly IClientPlatformInput _platformInput;
+    private readonly string _mobileSkillsPath;
 
     public Game1(string settingsPath = null, string assetRoot = null, bool surfaceOwnedDisplay = false, CancellationToken shutdownRequested = default,
         IClientPlatformInput platformInput = null)
@@ -39,7 +41,9 @@ public class Game1 : Game
         _platformInput = platformInput;
         _shutdownRequested = shutdownRequested;
         _assetRoot = assetRoot;
-        _settingsStore = new ClientSettingsStore(settingsPath ?? ClientSettingsStore.DefaultPath, ConsoleClientLog.Instance);
+        var path = Path.GetFullPath(settingsPath ?? ClientSettingsStore.DefaultPath);
+        _settingsStore = new ClientSettingsStore(path, ConsoleClientLog.Instance);
+        _mobileSkillsPath = Path.Combine(Path.GetDirectoryName(path)!, "mobile-skill-shortcuts.json");
         _presentation = new PresentationSettings { SurfaceOwnedDisplay = surfaceOwnedDisplay, Requested = _settingsStore.Load() };
         // Native SDL supplies the initial window size. The host, not the saved desktop mode, owns the mobile surface.
         var bounds = surfaceOwnedDisplay ? Window.ClientBounds : default;
@@ -68,7 +72,8 @@ public class Game1 : Game
     {
         _presentationController = new PresentationController(_presentation, _settingsStore, _graphics, Window);
         _client = new GameClient(GraphicsDevice, Content, _assetRoot ?? ResolveAssetRoot(), ResolveServerAddress(_presentation.Requested.ServerAddress),
-            _presentation, _platformInput);
+            _presentation, _platformInput,
+            _platformInput is null ? null : new MobileSkillShortcutStore(_mobileSkillsPath, ConsoleClientLog.Instance));
         _client.LoadContent();
         Window.TextInput += (_, args) => _client.TypeCharacter(args.Character);
         ConsoleClientLog.Instance.Info($"[Presentation] GPU={GraphicsDevice.Adapter.DeviceName}; variable timestep; VSync={_presentation.VerticalSync}; maxFps={_presentation.Requested.MaxFps} (0=unlimited).");

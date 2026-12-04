@@ -34,12 +34,14 @@ public sealed class GameClient : IDisposable
     private PristonAudioLibrary _audio;
     private readonly PresentationSettings _presentation;
     private readonly IClientPlatformInput _platformInput;
+    private readonly PristonTale.Gameplay.UI.Widgets.MobileSkillShortcutStore _mobileSkills;
     private DisplayConfirmation _displayConfirmation;
 
     public GameClient(GraphicsDevice graphicsDevice, ContentManager content, string assetRoot, string serverAddress, PresentationSettings presentation = null,
-        IClientPlatformInput platformInput = null)
+        IClientPlatformInput platformInput = null, PristonTale.Gameplay.UI.Widgets.MobileSkillShortcutStore mobileSkills = null)
     {
         _platformInput = platformInput;
+        _mobileSkills = mobileSkills;
         _graphicsDevice = graphicsDevice;
         _content = content;
         _assetRoot = assetRoot;
@@ -88,7 +90,7 @@ public sealed class GameClient : IDisposable
             _sky,
             _effects,
             _audio,
-            RenewBackend) { PlatformInput = _platformInput };
+            RenewBackend) { PlatformInput = _platformInput, MobileSkills = _mobileSkills };
         _displayConfirmation = new DisplayConfirmation(_context);
         // First screen: the opening / authentication scene (the login form overlays it next).
         SetScreen(new OpeningScreen(_context));
@@ -223,6 +225,10 @@ public sealed class GameClient : IDisposable
                 await DisposeBackendAsync(backend);
             }
         });
+        if (_mobileSkills is not null)
+        {
+            _shutdown = Task.WhenAll(_shutdown, _mobileSkills.CompleteAsync());
+        }
         return _shutdown;
     }
 

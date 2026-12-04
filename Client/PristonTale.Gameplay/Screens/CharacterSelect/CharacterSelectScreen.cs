@@ -68,6 +68,7 @@ public sealed class CharacterSelectScreen : GameScreen
     private int _faceHovered = -1;
     private int _raceHovered = -1;
     private TextInputField _nameField;
+    private bool _mobileNameInput;
 
     private enum State { CharacterSelect = 0, RaceSelect = 1, JobSelect = 2, FaceSelect = 3, Name = 4 }
     private enum Busy { None, LoadingRoster, PreparingRoster, PreparingJobLineup, Entering, Deleting, Creating }
@@ -176,6 +177,23 @@ public sealed class CharacterSelectScreen : GameScreen
             }
         }
 
+        if (Context.PlatformInput is { } input)
+        {
+            var editingName = Context.IsWindowActive && !Context.Presentation.AwaitingConfirmation && _busy == Busy.None
+                && _state is State.FaceSelect or State.Name;
+            var viewport = Context.GraphicsDevice.Viewport;
+            var namePosition = CharSelectLayout.FaceInputPosition(viewport);
+            var nameHit = new Rectangle((int)namePosition.X - 8, (int)namePosition.Y - 8, 200, 36);
+            if (editingName && (!_mobileNameInput || Clicked(mouse) && nameHit.Contains(mouse.X, mouse.Y)))
+            {
+                input.ShowTextInput();
+            }
+            else if (!editingName && _mobileNameInput)
+            {
+                input.HideTextInput();
+            }
+            _mobileNameInput = editingName;
+        }
         _lastMouse = mouse;
         _lastKeyboard = keyboard;
     }

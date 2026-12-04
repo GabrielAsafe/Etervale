@@ -97,6 +97,17 @@ until the user selects a preset. The desktop preset path is unchanged. Individua
 control groups relative to the short side of the viewport, further clamped to each group's screen area.
 `performanceTelemetry` (bool, default false) enables numeric Android frame samples; the Perf shortcut toggles it.
 
+`mobileControlSize` (80, 90 or 100; default 100) scales controls within their slots. `mobileControlOpacity`
+(40, 55, 70, 85 or 100; default 100) scales their drawing opacity. `mobilePositions` stores named per-control
+normalized offsets, default zero. Each component is clamped to -1..1 and invalid values become zero.
+`mobileLeftHanded` (default false) reflects the control layout horizontally.
+
+The mobile skill shortcut profiles live beside `client-settings.json` in `mobile-skill-shortcuts.json`. The object
+maps `class:characterName` to an array of `{index, skillId, side}` entries, with index 0..7 and side Left or Right.
+The client validates learned skills and permitted sockets on restore. Writes are atomic and queued outside the frame;
+a malformed existing profile file is preserved rather than overwritten.
+
+
 | Field | Type, default | Valid values (else default) | Panel | Effect |
 |---|---|---|---|---|
 | `quality` | `High` (default), `Low`, `Medium`, `Ultra`, `Custom` | defined enum | yes (Graphics quality) | Label of the preset the fields came from. The panel applies a preset with `WithQuality`; editing any preset field in the panel sets `Custom`. Loading a file never applies a preset. |

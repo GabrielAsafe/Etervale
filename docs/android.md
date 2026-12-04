@@ -56,12 +56,28 @@ Menus, chat, modal windows, focus loss and resize cancel stick ownership and any
 The shortcut bar uses the same drawable-pixel bounds for drawing and hit testing. It offers the three potion belt
 slots, run/walk, inventory, skills, status, quest, party and system menu through the existing HUD commands. A contact
 is owned until release, and duplicate actions in one frame are coalesced. The shortcuts do not synthesize keyboard
-or mouse presses. Edit moves the left and right control groups independently; Save accepts the normalized offsets,
-Reset restores the default layout in the editor, and Cancel discards changes. The settings store saves accepted
+or mouse presses. Edit moves the left and right control groups independently. Group/Single switches to individual control movement;
+Size cycles 80/90/100% within the control slots, Opacity cycles 40/55/70/85/100%, and Hand mirrors the layout.
+Save accepts the normalized
+layout, Reset restores defaults, and Cancel discards changes. Positions that would overlap or leave their half of the
+viewport fall back to their group layout. The settings store saves accepted
 layouts asynchronously. Gfx opens Settings; its quality row applies the explicit mobile presets in
 [client-settings.md](client-settings.md). Perf toggles bounded, opt-in performance samples in Release and Debug.
 See [Android tests and telemetry](../tests/android/README.md) for collection, privacy and limitations.
-Pinch gestures, combat buttons and other IME fields require further integration. Physical touch checks are required.
+Two fingers starting in the world or camera pad zoom using the existing camera distance limits. World gestures
+are routed separately from HUD pointer contacts; a short single-contact release selects, while a pinch never selects.
+Target cycles loaded living
+monsters, Attack uses the selected enemy or the nearest monster, Skill uses the bound skill (right socket preferred),
+Talk approaches the nearest eligible NPC, Item cycles nearby drops, Loot collects the selected drop, and Map toggles
+the existing minimap. World taps select enemies and drops or approach NPCs; movement uses the stick. Chat opens
+the existing chat input. The host requests text input for character names, chat, item counts, shop signs and clan names.
+In gameplay, the compact bottom HUD draws the existing central gauges, potion belt, clock and skill sockets in a
+scaled region; eight F1-F8 slots select the assigned skill and its permitted socket without synthesizing key presses.
+Open Skills, tap a learned skill, then tap a slot above the skill panel to assign it. The Skill button uses the active
+socket (the selected shortcut or tapped socket); icons show the cooldown. Basic attack uses the Attack button. The profile is keyed by class and character name, loaded before gameplay and saved
+by a bounded writer in the settings directory. The classic bar remains available while panels, chat or services are open.
+The compact region and shortcut row use the reserved bottom strip; their position is responsive rather than draggable.
+Physical touch checks are required.
 
 The native binary and Java archive are published only after both build and validation steps succeed. For Java-only
 changes, pass `--java-only` to rebuild the archive and update its recorded hash against the verified existing ordinary

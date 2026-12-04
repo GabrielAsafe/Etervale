@@ -18,20 +18,29 @@ public enum MobileShortcutAction
     System = 1 << 9,
     Edit = 1 << 10,
     Graphics = 1 << 11,
-    Telemetry = 1 << 12
+    Telemetry = 1 << 12,
+    Target = 1 << 13,
+    Attack = 1 << 14,
+    Skill = 1 << 15,
+    Chat = 1 << 16,
+    Talk = 1 << 17,
+    Item = 1 << 18,
+    Loot = 1 << 19,
+    Map = 1 << 20
 }
 
 // A shortcut claims its contact until Up. It emits one action on Down, never on a drag or a repeat.
 // A fixed-size contact table bounds memory; repeated actions in the same frame are coalesced.
 internal sealed class MobileShortcutBar
 {
-    internal const int Count = 13;
+    internal const int Count = 21;
     private const int Capacity = 16;
     private struct Contact
     {
         public bool Held;
         public long Device;
         public long Finger;
+        public MobileShortcutAction Action;
     }
 
     private readonly Contact[] _contacts = new Contact[Capacity];
@@ -51,15 +60,19 @@ internal sealed class MobileShortcutBar
         var size = Math.Max(1, shortSide / 10);
         var gap = Math.Max(1, shortSide / 100);
         var left = IsLeft(index);
-        var local = index switch { 10 => 4, 11 => 5, 12 => 6, _ => left ? index : index - 4 };
-        var columns = left ? 2 : 3;
+        var local = index switch
+        {
+            10 => 4, 11 => 5, 12 => 6, 13 => 7, 14 => 8, 15 => 9,
+            16 => 6, 17 => 7, 18 => 10, 19 => 11, 20 => 8, _ => left ? index : index - 4
+        };
+        const int columns = 3;
         var stick = MobileSticks.Bounds(width, height, !left);
         var x = left ? stick.Left : Math.Max(0, stick.Right - columns * size - (columns - 1) * gap);
-        var y = Math.Max(0, stick.Top - 3 * (size + gap));
+        var y = Math.Max(0, stick.Top - 4 * (size + gap));
         return new Rectangle(x + local % columns * (size + gap), y + local / columns * (size + gap), size, size);
     }
 
-    internal static bool IsLeft(int index) => index < 4 || index is 10 or 11;
+    internal static bool IsLeft(int index) => index < 4 || index is 10 or 11 or 16 or 17 or 20;
 
     internal bool Consume(TouchContact touch, Vector2 point, int width, int height, MobileControlLayout layout)
     {
@@ -97,13 +110,26 @@ internal sealed class MobileShortcutBar
             }
             if (free >= 0)
             {
-                _contacts[free] = new Contact { Held = true, Device = touch.Device, Finger = touch.Finger };
+                _contacts[free] = new Contact { Held = true, Device = touch.Device, Finger = touch.Finger, Action = Action(i) };
                 _pending |= Action(i);
             }
             // An excess contact is dropped rather than becoming a world click.
             return true;
         }
         return false;
+    }
+
+    internal MobileShortcutAction Held()
+    {
+        var result = MobileShortcutAction.None;
+        foreach (var contact in _contacts)
+        {
+            if (contact.Held)
+            {
+                result |= contact.Action;
+            }
+        }
+        return result;
     }
 
     internal MobileShortcutAction Take()

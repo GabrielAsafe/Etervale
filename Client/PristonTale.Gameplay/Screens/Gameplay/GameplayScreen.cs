@@ -103,6 +103,7 @@ public sealed class GameplayScreen : GameScreen
         if (Context.PlatformInput is not null)
         {
             _mobileOverlay = new MobileStickOverlay(Context.GraphicsDevice, Context.Font);
+            Context.PlatformInput.Sticks.WorldTouchAllowed = _hud.MobileWorldTouchAllowed;
             Context.PlatformInput.Sticks.Configure(MobileControlLayout.From(Context.Presentation.Requested));
         }
         _ = FetchWorldCatalogAsync();
@@ -201,6 +202,11 @@ public sealed class GameplayScreen : GameScreen
             _scene.MobileControls = true;
             _scene.MobileMove = input.Sticks.Movement;
             _scene.MobileOrbit = input.Sticks.Orbit;
+            _scene.MobileZoom = input.Sticks.TakeZoom();
+            _scene.MobileTap = input.Sticks.TakeWorldTap();
+            _scene.MobileSkillRight = _hud.Bindings.MobileSkillRight;
+            _scene.MobileActions = input.Sticks.Enabled && !input.Sticks.Editing ? _hud.MobileCombatActions : default;
+            _scene.MobileHeld = input.Sticks.Enabled && !input.Sticks.Editing ? input.Sticks.HeldShortcuts : default;
             if (!_scene.CameraInputEnabled || input.Sticks.Editing)
             {
                 _scene.MovementLocked = true;
@@ -320,7 +326,11 @@ public sealed class GameplayScreen : GameScreen
 
     public override void Dispose()
     {
-        Context.PlatformInput?.Sticks.SetEnabled(false);
+        if (Context.PlatformInput is { } input)
+        {
+            input.Sticks.WorldTouchAllowed = null;
+            input.Sticks.SetEnabled(false);
+        }
         _mobileOverlay?.Dispose();
         _mobileOverlay = null;
         if (_scene is not null && _hud is not null)

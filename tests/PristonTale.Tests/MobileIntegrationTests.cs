@@ -17,6 +17,10 @@ internal static class MobileIntegrationTests
         yield return ("mobile integration scene scale dimensions and setting validation", Scaling);
         yield return ("mobile integration telemetry buffer stays bounded and preserves samples", Buffer);
         yield return ("mobile integration timing exposes the rolling sample count and median", Timing);
+        yield return ("mobile camera pinch owns both fingers and resets zoom", Pinch);
+        yield return ("mobile world taps wait for release and multi-touch suppresses selection", WorldGesture);
+        yield return ("mobile individual layout and appearance survive settings round trip", IndividualSettingsAsync);
+        yield return ("mobile combat shortcut exposes press and held state", CombatButtons);
     }
 
     private static TouchContact At(TouchPhase phase, Point point, long finger = 1) => new(phase, 1, finger, point.X / 1000f, point.Y / 1000f);
@@ -158,6 +162,101 @@ internal static class MobileIntegrationTests
         }
         Assert.True(GC.GetAllocatedBytesForCurrentThread() == before, "sample queue allocated");
         return Task.CompletedTask;
+    }
+
+    private static Task Pinch()
+    {
+        var sticks = new MobileSticks();
+        sticks.SetEnabled(true);
+        var pad = sticks.Layout.StickBounds(1000, 1000, true).Center;
+        var first = new Point(pad.X - 30, pad.Y);
+        var second = new Point(pad.X + 30, pad.Y);
+        Assert.True(sticks.Consume(At(TouchPhase.Down, first), 1000, 1000), "first camera contact leaked");
+        Assert.True(sticks.Consume(At(TouchPhase.Down, second, 2), 1000, 1000), "second camera contact leaked");
+        sticks.Consume(At(TouchPhase.Move, new Point(second.X + 30, second.Y), 2), 1000, 1000);
+        Assert.True(sticks.Orbit == Vector2.Zero && sticks.TakeZoom() > 0f && sticks.TakeZoom() == 0f, "pinch did not isolate zoom");
+        sticks.Consume(At(TouchPhase.Up, first), 1000, 1000);
+        Assert.True(sticks.Consume(At(TouchPhase.Up, second, 2), 1000, 1000), "second release leaked");
+        sticks.Reset();
+        Assert.True(sticks.TakeZoom() == 0f && sticks.Orbit == Vector2.Zero, "reset left gesture input");
+        return Task.CompletedTask;
+    }
+
+    private static Task WorldGesture()
+    {
+        var sticks = new MobileSticks { WorldTouchAllowed = static _ => true };
+        sticks.SetEnabled(true);
+        var first = new Point(440, 400);
+        var second = new Point(560, 400);
+        Assert.True(sticks.Consume(At(TouchPhase.Down, first), 1000, 1000) && sticks.TakeWorldTap() is null, "world down fired a tap");
+        sticks.Consume(At(TouchPhase.Up, first), 1000, 1000);
+        Assert.True(sticks.TakeWorldTap() == first && sticks.TakeWorldTap() is null, "world release lost or repeated tap");
+        sticks.Consume(At(TouchPhase.Down, first), 1000, 1000);
+        sticks.Consume(At(TouchPhase.Down, second, 2), 1000, 1000);
+        sticks.Consume(At(TouchPhase.Move, new Point(600, 400), 2), 1000, 1000);
+        Assert.True(sticks.TakeZoom() > 0f, "world pinch lost zoom");
+        sticks.Consume(At(TouchPhase.Up, first), 1000, 1000);
+        sticks.Consume(At(TouchPhase.Up, second, 2), 1000, 1000);
+        Assert.True(sticks.TakeWorldTap() is null, "pinch selected a target");
+        sticks.Consume(At(TouchPhase.Down, first), 1000, 1000);
+        sticks.Reset();
+        sticks.Consume(At(TouchPhase.Up, first), 1000, 1000);
+        Assert.True(sticks.TakeWorldTap() is null && sticks.TakeZoom() == 0f, "reset leaked a stale world gesture");
+        return Task.CompletedTask;
+    }
+
+    private static Task CombatButtons()
+    {
+        var sticks = new MobileSticks();
+        sticks.SetEnabled(true);
+        var button = sticks.Layout.ShortcutBounds(1000, 1000, 14).Center;
+        sticks.Consume(At(TouchPhase.Down, button), 1000, 1000);
+        Assert.True(sticks.TakeShortcuts() == MobileShortcutAction.Attack && sticks.HeldShortcuts == MobileShortcutAction.Attack, "missing combat edge or hold");
+        sticks.Consume(At(TouchPhase.Up, button), 1000, 1000);
+        Assert.True(sticks.TakeShortcuts() == default && sticks.HeldShortcuts == default, "combat release fired another action");
+        return Task.CompletedTask;
+    }
+
+    private static async Task IndividualSettingsAsync()
+    {
+        var positions = default(MobileControlPositions).With(0, new MobileControlOffset(0.01f, -0.01f));
+        var layout = new MobileControlLayout(0, 0, 0, 0, 80, 55, positions);
+        var settings = layout.Apply(new ClientSettings());
+        Assert.True(MobileControlLayout.From(settings) == layout && layout.Alpha == 0.55f, "layout settings conversion failed");
+        var path = Path.Combine(Path.GetTempPath(), "etervale-mobile-individual-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ClientSettingsStore(path, ConsoleClientLog.Instance);
+            Assert.True(store.QueueSave(settings), "settings save rejected");
+            await store.CompleteAsync();
+            var reader = new ClientSettingsStore(path, ConsoleClientLog.Instance);
+            try
+            {
+                Assert.True(MobileControlLayout.From(reader.Load()) == layout, "individual layout persistence failed");
+            }
+            finally
+            {
+                await reader.CompleteAsync();
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+        foreach (var size in new[] { new Point(720, 1280), new Point(1920, 1080), new Point(320, 320) })
+        {
+            for (var i = 0; i < MobileControlPositions.Count; i++)
+            {
+                var box = layout.ControlBounds(size.X, size.Y, i);
+                var mirrored = (layout with { LeftHanded = true }).ControlBounds(size.X, size.Y, i);
+                Assert.True(mirrored.X == size.X - box.Right && mirrored.Y == box.Y && mirrored.Width == box.Width && mirrored.Height == box.Height, "handedness did not reflect the control");
+                Assert.True(new Rectangle(0, 0, size.X, size.Y).Contains(box), "individual control outside viewport");
+                for (var j = 0; j < i; j++)
+                {
+                    Assert.True(!box.Intersects(layout.ControlBounds(size.X, size.Y, j)), "individual controls overlap");
+                }
+            }
+        }
     }
 
     private static Task Timing()

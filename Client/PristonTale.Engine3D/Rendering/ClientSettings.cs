@@ -62,6 +62,13 @@ public sealed record ClientSettings
     public float MobileLeftY { get; init; }
     public float MobileRightX { get; init; }
     public float MobileRightY { get; init; }
+    public int MobileControlSize { get; init; } = 100;
+    public int MobileControlOpacity { get; init; } = 100;
+    public bool MobileLeftHanded { get; init; }
+    public MobileControlPositions MobilePositions { get; init; }
+
+    public static int ValidMobileSize(int value) => value is 80 or 90 or 100 ? value : 100;
+    public static int ValidMobileOpacity(int value) => value is 40 or 55 or 70 or 85 or 100 ? value : 100;
 
     public static float ValidMobileOffset(float value) => float.IsFinite(value) ? Math.Clamp(value, -1f, 1f) : 0f;
 
@@ -140,6 +147,9 @@ public sealed record ClientSettings
             MobileLeftY = ValidMobileOffset(MobileLeftY),
             MobileRightX = ValidMobileOffset(MobileRightX),
             MobileRightY = ValidMobileOffset(MobileRightY),
+            MobileControlSize = ValidMobileSize(MobileControlSize),
+            MobileControlOpacity = ValidMobileOpacity(MobileControlOpacity),
+            MobilePositions = MobilePositions.Validated(),
             MultiSampleCount = MultiSampleCount is 0 or 2 or MostMultiSamples ? MultiSampleCount : defaults.MultiSampleCount,
             ShadowMapSize = ShadowMapSize is 1024 or 2048 or 4096 or 8192 ? ShadowMapSize : defaults.ShadowMapSize,
             LampShadowTileSize = LampShadowTileSize is 256 or 512 or 1024 ? LampShadowTileSize : defaults.LampShadowTileSize,

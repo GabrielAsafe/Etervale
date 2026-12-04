@@ -49,6 +49,15 @@ public sealed class PristonCamera
         _pitch = MathHelper.Clamp(_pitch - Math.Clamp(axis.Y, -1f, 1f) * dt, _settings.MinPitch, _settings.MaxPitch);
     }
 
+    public void ApplyMobileZoom(float delta)
+    {
+        if (float.IsFinite(delta))
+        {
+            _distance = MathHelper.Clamp(_distance - delta * (_settings.MaxDistance - _settings.MinDistance),
+                _settings.MinDistance, _settings.MaxDistance);
+        }
+    }
+
     public void Reset(Vector3 target, Vector3 forward)
     {
         _distance = _settings.DefaultDistance;

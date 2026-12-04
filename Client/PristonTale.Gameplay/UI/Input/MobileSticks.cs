@@ -19,9 +19,16 @@ public sealed class MobileSticks
     private readonly MobileShortcutBar _shortcuts = new();
     private Stick _movement;
     private Stick _camera;
+    private readonly MobileCameraPinch _pinch = new();
+    private readonly MobileWorldGesture _world = new();
+    public Func<Point, bool> WorldTouchAllowed { get; set; }
+    public float TakeZoom() => Math.Clamp(_pinch.Take() + _world.TakeZoom(), -0.15f, 0.15f);
+    public Point? TakeWorldTap() => _world.TakeTap();
+    public MobileShortcutAction HeldShortcuts => _shortcuts.Held();
     private readonly MobileControlEditor _editor = new();
     public MobileControlLayout Layout => _editor.Layout;
     public bool Editing => _editor.Editing;
+    public bool EditingIndividual => _editor.Individual;
 
     public void Configure(MobileControlLayout layout) => _editor.Configure(layout);
     public bool TryTakeLayout(out MobileControlLayout layout) => _editor.TryTakeLayout(out layout);
@@ -38,7 +45,7 @@ public sealed class MobileSticks
 
     public bool Enabled { get; private set; }
     public Vector2 Movement => _movement.Axis;
-    public Vector2 Orbit => _camera.Axis;
+    public Vector2 Orbit => _pinch.Active ? Vector2.Zero : _camera.Axis;
     public MobileShortcutAction TakeShortcuts() => _shortcuts.Take();
 
     public void SetEnabled(bool enabled)
@@ -54,6 +61,8 @@ public sealed class MobileSticks
     {
         _movement = default;
         _camera = default;
+        _pinch.Reset();
+        _world.Reset();
         _shortcuts.Reset();
         _editor.Reset();
     }
@@ -92,15 +101,28 @@ public sealed class MobileSticks
         {
             return _editor.Consume(contact, point, width, height);
         }
+        if (_world.ConsumeExisting(contact, point, width, height))
+        {
+            return true;
+        }
         if (_movement.Owns(contact))
         {
             Update(ref _movement, contact, point, Layout.StickBounds(width, height, false));
             return true;
         }
 
+        if (_pinch.Consume(contact, point, width, height))
+        {
+            if (_camera.Owns(contact) && contact.Phase == TouchPhase.Up)
+            {
+                _camera = default;
+            }
+            return true;
+        }
         if (_camera.Owns(contact))
         {
             Update(ref _camera, contact, point, Layout.StickBounds(width, height, true));
+            _pinch.TrackPrimary(contact, point);
             return true;
         }
 
@@ -119,7 +141,28 @@ public sealed class MobileSticks
             return true;
         }
 
-        return TryClaim(ref _camera, contact, point, Layout.StickBounds(width, height, true));
+        var cameraBounds = Layout.StickBounds(width, height, true);
+        if (_pinch.Active && cameraBounds.Contains((int)point.X, (int)point.Y))
+        {
+            return true;
+        }
+        if (_camera.Held && cameraBounds.Contains((int)point.X, (int)point.Y))
+        {
+            _pinch.BeginSecond(contact, point);
+            _camera.Axis = Vector2.Zero;
+            return true;
+        }
+        if (TryClaim(ref _camera, contact, point, cameraBounds))
+        {
+            _pinch.TrackPrimary(contact, point);
+            return true;
+        }
+        if (WorldTouchAllowed?.Invoke(new Point((int)point.X, (int)point.Y)) == true)
+        {
+            _world.Begin(contact, point);
+            return true;
+        }
+        return false;
     }
 
     private static bool TryClaim(ref Stick stick, TouchContact contact, Vector2 point, Rectangle bounds)
