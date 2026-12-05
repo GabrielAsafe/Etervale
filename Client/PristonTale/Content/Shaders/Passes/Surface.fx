@@ -53,9 +53,6 @@ cbuffer SurfacePixelConstants : register(b0)
     FOG_CONSTANTS
     LIGHTING_CONSTANTS
     MATERIAL_CONSTANTS
-#ifndef GLTF
-    float EtvPbrEnabled;
-#endif
 #ifdef GLTF
     GLTF_MATERIAL_CONSTANTS
 #endif
@@ -64,14 +61,6 @@ cbuffer SurfacePixelConstants : register(b0)
 };
 
 MATERIAL_RESOURCES
-#ifndef GLTF
-Texture2D<float4> EtvPbrNormalMap : register(t11);
-SamplerState EtvPbrNormalSampler : register(s11) = sampler_state
-{ Texture = (EtvPbrNormalMap); MinFilter = Linear; MagFilter = Linear; MipFilter = Linear; AddressU = Wrap; AddressV = Wrap; };
-Texture2D<float4> EtvPbrOrmMap : register(t12);
-SamplerState EtvPbrOrmSampler : register(s12) = sampler_state
-{ Texture = (EtvPbrOrmMap); MinFilter = Linear; MagFilter = Linear; MipFilter = Linear; AddressU = Wrap; AddressV = Wrap; };
-#endif
 #ifdef GLTF
 GLTF_MATERIAL_RESOURCES
 #endif
@@ -98,26 +87,6 @@ float CloudShadowAt(float3 world)
 #include "../Atmosphere/Fog.hlsli"
 #include "../Lighting/Shading.hlsli"
 #include "../Materials/Material.hlsli"
-// M166: legacy opaque PBR overlays use the original UVs. Data maps are linear.
-#ifndef GLTF
-float3 EtvPbrNormal(float3 n, float3 world, float2 uv, float3 encoded)
-{
-    float3 dp1 = ddx(world), dp2 = ddy(world);
-    float2 du1 = ddx(uv), du2 = ddy(uv);
-    float det = du1.x * du2.y - du1.y * du2.x;
-    if (abs(det) < 1e-12) return n;
-    float3 t0 = (dp1 * du2.y - dp2 * du1.y) / det;
-    float3 b0 = (-dp1 * du2.x + dp2 * du1.x) / det;
-    float3 t = t0 - n * dot(n, t0);
-    if (dot(t,t) < 1e-12) return n;
-    t = normalize(t);
-    float3 b = cross(n,t) * (dot(cross(n,t),b0) < 0.0 ? -1.0 : 1.0);
-    float3 mapped = encoded * 2.0 - 1.0;
-    // Source normal maps follow OpenGL/glTF (green points toward decreasing image V).
-    return SafeNormalize(t * mapped.x - b * mapped.y + n * max(mapped.z, 0.001));
-}
-#endif
-
 #ifdef GLTF
 #include "../Materials/GltfMaterial.hlsli"
 #endif
@@ -338,23 +307,13 @@ float4 ShadeSurface(VSOut i, bool masked)
     Surface s = SampleGltfSurface(i.Uv.xy, i.Uv.zw, i.Color, i.Normal, i.Tangent, VisibleFaceNormal(i.WorldPosition, v), layers);
 #else
     Surface s = SampleSurface(i.Uv.xy, i.Uv.zw, i.Color, i.Normal, VisibleFaceNormal(i.WorldPosition, v));
-    float etvAO = 1.0;
-    [branch]
-    if (EtvPbrEnabled > 0.5)
-    {
-        float3 orm = EtvPbrOrmMap.Sample(EtvPbrOrmSampler, i.Uv.xy).rgb;
-        s.Normal = EtvPbrNormal(s.Normal, i.WorldPosition, i.Uv.xy, EtvPbrNormalMap.Sample(EtvPbrNormalSampler, i.Uv.xy).rgb);
-        s.Roughness = clamp(orm.g, 0.045, 1.0);
-        s.Metallic = saturate(orm.b);
-        s.F0 = lerp(Reflectance.xxx, s.Albedo, s.Metallic);
-        etvAO = orm.r;
-    }
 #endif
     if (masked)
     {
         AlphaTest(s.Alpha);
     }
 
+    float a = SpecularAntiAliasedAlpha(s.Normal, max(s.Roughness * s.Roughness, 0.002));
     // Emission: the original display-referred colour at its authored level by day (EmissionScale >= 1 / Exposure), a
     // brighter light source at night.
     float emission = (MaterialBlink > 0.5 ? BlinkPulse : 1.0) * EmissionScale;
@@ -364,6 +323,7 @@ float4 ShadeSurface(VSOut i, bool masked)
     {
         emission = (MaterialBlink > 0.5 ? BlinkPulse : 1.0) / Exposure;
     }
+    float rim = pow(1.0 - saturate(dot(s.Normal, v)), 3.0);
     float3 radiance;
     Lighting lighting;
     lighting.Diffuse = 0.0;
@@ -380,7 +340,6 @@ float4 ShadeSurface(VSOut i, bool masked)
     }
     else
     {
-        float a = SpecularAntiAliasedAlpha(s.Normal, max(s.Roughness * s.Roughness, 0.002));
         float nl = saturate(dot(s.Normal, SunDirection));
         float back = saturate(-dot(s.Normal, SunDirection));
         float2 occlusion = ScreenOcclusion(i.Position.xy, i.ViewDepth);
@@ -389,8 +348,6 @@ float4 ShadeSurface(VSOut i, bool masked)
         // The share the surface transmits does not reflect diffusely; the material's occlusion joins the screen's.
         diffuseAlbedo *= 1.0 - layers.Transmission;
         occlusion.x *= layers.Occlusion;
-#else
-        occlusion.x *= etvAO;
 #endif
         // A translucent surface lit from behind looks up its shadow on the sun's side.
 #ifdef GLTF
@@ -401,22 +358,12 @@ float4 ShadeSurface(VSOut i, bool masked)
         float3 shadowNormal = transmits ? -s.Normal : s.Normal;
         // Actors take no contact shadows: a march across their own thin bodies would shade them by view and pose.
         bool actor = ActorReceiver > 0.5;
-        float shadow = 1.0;
-        // Every direct-sun term below is multiplied by SunColor. No shadow lookup or BRDF is needed at zero radiance.
-        [branch]
-        if (any(SunColor != 0.0))
-        {
-            shadow = SunShadow(i.WorldPosition, shadowNormal, max(nl, transmits ? back : 0.0), i.ViewDepth, i.Position.xy,
-                actor ? ActorShadowBias : 0.0, actor ? 1.0 : occlusion.y) * CloudShadowAt(i.WorldPosition);
-            AddDirectLight(SunDirection, SunColor * shadow, s.Normal, v, diffuseAlbedo, s.F0, s.Metallic, a, lighting.Diffuse, lighting.Specular);
-            // Transmission through leaves uses forward scattering only for a transmissive material.
-            [branch]
-            if (Translucency != 0.0)
-            {
-                float forward = pow(saturate(dot(-v, SunDirection)), 4.0);
-                lighting.Diffuse += diffuseAlbedo * SunColor * (shadow * Translucency * back * (0.35 + 0.65 * forward));
-            }
-        }
+        float shadow = SunShadow(i.WorldPosition, shadowNormal, max(nl, transmits ? back : 0.0), i.ViewDepth, i.Position.xy,
+            actor ? ActorShadowBias : 0.0, actor ? 1.0 : occlusion.y) * CloudShadowAt(i.WorldPosition);
+        AddDirectLight(SunDirection, SunColor * shadow, s.Normal, v, diffuseAlbedo, s.F0, s.Metallic, a, lighting.Diffuse, lighting.Specular);
+        // Transmission through leaves: diffuse through the blade, stronger looking toward the sun (forward scattering).
+        float forward = pow(saturate(dot(-v, SunDirection)), 4.0);
+        lighting.Diffuse += diffuseAlbedo * SunColor * (shadow * Translucency * back * (0.35 + 0.65 * forward));
         AddLocalLights(i.WorldPosition, s.Normal, v, diffuseAlbedo, s.F0, s.Metallic, a, i.Position.xy, ActorReceiver < 0.5, lighting);
 #ifdef GLTF
         // A glTF vertex colour tints the surface (SampleGltfSurface); it is no light.
@@ -442,12 +389,7 @@ float4 ShadeSurface(VSOut i, bool masked)
 #endif
     }
 
-    [branch]
-    if (any(RimColor != 0.0))
-    {
-        float rim = pow(1.0 - saturate(dot(s.Normal, v)), 3.0);
-        radiance += RimColor * (rim / Exposure);
-    }
+    radiance += RimColor * (rim / Exposure);
     // Gameplay tints add (or take away) light in the original display units, like the original colour adjustment.
     radiance = max(radiance + s.Albedo * (ActorTint.rgb / Exposure), 0.0);
     [branch]
@@ -553,15 +495,7 @@ PrepassOut Prepass(VSOut i, bool masked)
     o.Color = 0.0;
     o.Depth = i.ViewDepth;
     // Alpha: the smoothness the screen-space reflections read (Passes/Reflections.fx).
-    float prepassRoughness = Roughness;
-#ifndef GLTF
-    if (EtvPbrEnabled > 0.5)
-    {
-        n = EtvPbrNormal(n, i.WorldPosition, i.Uv.xy, EtvPbrNormalMap.Sample(EtvPbrNormalSampler, i.Uv.xy).rgb);
-        prepassRoughness = EtvPbrOrmMap.Sample(EtvPbrOrmSampler, i.Uv.xy).g;
-    }
-#endif
-    o.Normal = float4(n * 0.5 + 0.5, 1.0 - prepassRoughness);
+    o.Normal = float4(n * 0.5 + 0.5, 1.0 - Roughness);
     o.Motion = MotionOutput(i, masked);
     return o;
 }

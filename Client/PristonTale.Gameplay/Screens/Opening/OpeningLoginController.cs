@@ -31,44 +31,48 @@ internal sealed class OpeningLoginController : IDisposable
     public LoginResult Update(in KeyboardState keyboard, in KeyboardState lastKeyboard, float dt)
     {
         var typed = _context.TypedText.Drain();
+        var platformInput = _context.PlatformInput;
+        if (_phase == Phase.Login && (platformInput is null || _context.IsWindowActive))
+        {
 #if DEBUG
-        if (_phase == Phase.Login && AndroidRegressionSession.TakeLogin() is { } request)
-        {
-            _login.Account.Clear();
-            _login.Password.Clear();
-            _login.Account.Focused = true;
-            _login.Password.Focused = false;
-            _login.Account.Update(request.Account.AsSpan(), 0);
-            _login.Account.Focused = false;
-            _login.Password.Focused = true;
-            _login.Password.Update(request.Password.AsSpan(), 0);
-            _login.Password.Focused = false;
-            AndroidRegressionSession.Mark("login_submitted");
-            BeginLogin();
-            _login.Password.Clear();
-            return LoginResult.None;
-        }
+            if (AndroidBenchmarkSession.LoginDrawn && AndroidBenchmarkSession.TakeLogin() is { } request)
+            {
+                AndroidBenchmarkSession.Mark("login_submitted");
+                BeginLogin(request.Account, request.Password);
+                return LoginResult.None;
+            }
 #endif
-        if (_phase == Phase.Login && _login.Update(keyboard, lastKeyboard, typed, dt, _context.GraphicsDevice.Viewport) == LoginIntent.SubmitLogin)
-        {
-            BeginLogin();
+            var intent = _login.Update(keyboard, lastKeyboard, typed, dt, _context.GraphicsDevice.Viewport);
+            if (_login.TextFieldPressed)
+            {
+                platformInput?.ShowTextInput();
+            }
+            else if (!_login.TextFieldFocused)
+            {
+                platformInput?.HideTextInput();
+            }
+
+            if (intent == LoginIntent.SubmitLogin)
+            {
+                BeginLogin(_login.Account.Text, _login.Password.Text);
+            }
         }
 
         return _phase == Phase.Authenticating ? PollLogin() : LoginResult.None;
     }
 
-    private void BeginLogin()
+    private void BeginLogin(string account, string password)
     {
-        if (string.IsNullOrWhiteSpace(_login.Account.Text) || string.IsNullOrEmpty(_login.Password.Text))
+        if (string.IsNullOrWhiteSpace(account) || string.IsNullOrEmpty(password))
         {
             _login.Status = "Enter your account and password.";
             return;
         }
 
+        _context.PlatformInput?.HideTextInput();
         _audio.Play(LoginCue.Login);
         _login.Status = "Connecting…";
         _login.InputEnabled = false;
-        LoginPanel.AndroidKeyboardRequested?.Invoke(false);
         _phase = Phase.Authenticating;
         _loginCts = new CancellationTokenSource();
         if (_context.Backend.RequiresNewConnection)
@@ -76,7 +80,7 @@ internal sealed class OpeningLoginController : IDisposable
             _context.RenewBackend();
         }
 
-        _loginTask = _context.Backend.LoginAsync(_login.Account.Text, _login.Password.Text,
+        _loginTask = _context.Backend.LoginAsync(account, password,
             _context.Presentation.Requested.Language, _loginCts.Token);
     }
 
@@ -89,10 +93,10 @@ internal sealed class OpeningLoginController : IDisposable
 
         var succeeded = _loginTask.IsCompletedSuccessfully && _loginTask.Result.Ok;
 #if DEBUG
-        AndroidRegressionSession.Mark(succeeded ? "login_succeeded" : "failed_login");
+        AndroidBenchmarkSession.Mark(succeeded ? "login_succeeded" : "failed_login");
         if (!succeeded)
         {
-            AndroidRegressionSession.CancelSelection();
+            _ = AndroidBenchmarkSession.TakeCharacter();
         }
 #endif
         if (!succeeded)
@@ -114,7 +118,7 @@ internal sealed class OpeningLoginController : IDisposable
 
     public void Dispose()
     {
-        LoginPanel.AndroidKeyboardRequested?.Invoke(false);
+        _context.PlatformInput?.HideTextInput();
         _loginCts?.Cancel();
         _loginCts?.Dispose();
         if (_loginTask is not null)

@@ -1,4 +1,5 @@
 using Microsoft.Xna.Framework;
+using PristonTale.Assets;
 using StbImageSharp;
 
 namespace PristonTale.Engine3D.Rendering;
@@ -17,6 +18,12 @@ public static class PristonImageDecoder
     // data) or 255. World BMPs stay opaque.
     public static DecodedPristonImage Decode(byte[] bytes, string extension, bool bmpCoverage = false)
     {
+        if (AssetMask.IsMaskedImage(bytes, extension))
+        {
+            bytes = (byte[])bytes.Clone();
+            AssetMask.Unmask(bytes);
+        }
+
         if (extension.Equals(".tga", StringComparison.OrdinalIgnoreCase))
         {
             return LoadTga(bytes, out _);
@@ -48,9 +55,8 @@ public static class PristonImageDecoder
 
     private static DecodedPristonImage LoadBmp(byte[] source, bool coverage)
     {
-        var a8Header = source[0] == 'A' && source[1] == '8';
-        // Only the encrypted header is rewritten. Ordinary BMP data can be read directly.
-        var bytes = a8Header ? (byte[])source.Clone() : source;
+        var bytes = (byte[])source.Clone();
+        var a8Header = bytes[0] == 'A' && bytes[1] == '8';
         if (a8Header)
         {
             for (var i = 0; i < 14; i++)

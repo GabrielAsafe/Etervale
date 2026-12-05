@@ -8,7 +8,6 @@ namespace PristonTale.Engine3D.IO;
 
 public sealed class ClientSettingsStore
 {
-    // Use the same generated contract for desktop persistence and Android's initial settings.
     public static string Serialize(ClientSettings settings) => JsonSerializer.Serialize(settings, ClientSettingsJsonContext.Default.ClientSettings);
 
     private readonly string _path;
@@ -34,27 +33,6 @@ public sealed class ClientSettingsStore
 
     public string LastError => Volatile.Read(ref _lastError);
 
-    // ETERVALE_H700_RESOLUTION_V1: tamanho real do painel H700, sem alterar o perfil PC.
-    private ClientSettings H700Native(ClientSettings settings)
-    {
-        if (Environment.GetEnvironmentVariable("ETERVALE_H700_LITE") != "1")
-        {
-            return settings;
-        }
-
-        var result = settings with
-        {
-            WindowWidth = 640,
-            WindowHeight = 480,
-            WindowMode = WindowMode.Windowed,
-            WindowX = null,
-            WindowY = null,
-            WindowMaximized = false
-        };
-        _log.Info("[H700 RES] Resolucao solicitada: 640x480; painel nativo 4:3.");
-        return result;
-    }
-
     public ClientSettings Load()
     {
         try
@@ -63,7 +41,7 @@ public sealed class ClientSettingsStore
             {
                 var defaults = new ClientSettings();
                 QueueSave(defaults);
-                return H700Native(defaults);
+                return defaults;
             }
 
             var settings = Deserialize(File.ReadAllBytes(_path));
@@ -71,22 +49,22 @@ public sealed class ClientSettingsStore
             {
                 _readOnly = true;
                 ReportError($"Unsupported settings version {settings.Version}; preserving {_path} and using defaults.");
-                return H700Native(new ClientSettings());
+                return new ClientSettings();
             }
 
-            return H700Native(settings.Validate(_log));
+            return settings.Validate(_log);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {
             // A malformed/unreadable document is retained for recovery. Explicit user changes must not destroy it.
             _readOnly = true;
             ReportError($"Cannot load {_path}; using defaults without overwriting the file: {exception.Message}");
-            return H700Native(new ClientSettings());
+            return new ClientSettings();
         }
     }
 
-    // .NET 10 source-generated construction of init-only members loses absent property initializers.
-    // Supply only missing fields from the current defaults; keep explicit values and unknown fields for validation.
+    // Keep absent initializers when constructing init-only records through generated metadata.
+    // Explicit values and unknown fields still reach the original validation.
     private static ClientSettings Deserialize(byte[] json)
     {
         using var document = JsonDocument.Parse(json);
@@ -101,9 +79,24 @@ public sealed class ClientSettingsStore
         using (var writer = new Utf8JsonWriter(merged))
         {
             writer.WriteStartObject();
+            var legacyScale = input.TryGetProperty("mobileResolution", out var resolution) ? ReadLegacyScale(resolution) : (int?)null;
+            var legacySky = input.TryGetProperty("mobileRealisticSky", out var sky) ? ReadLegacyBoolean(sky) : (bool?)null;
             foreach (var property in defaults.EnumerateObject())
             {
-                if (!input.TryGetProperty(property.Name, out _))
+                if (input.TryGetProperty(property.Name, out _))
+                {
+                    continue;
+                }
+
+                if (property.Name == "sceneScalePercent" && legacyScale is { } scale)
+                {
+                    writer.WriteNumber(property.Name, scale);
+                }
+                else if (property.Name == "realisticSky" && legacySky is { } realisticSky)
+                {
+                    writer.WriteBoolean(property.Name, realisticSky);
+                }
+                else
                 {
                     property.WriteTo(writer);
                 }
@@ -111,7 +104,20 @@ public sealed class ClientSettingsStore
 
             foreach (var property in input.EnumerateObject())
             {
-                property.WriteTo(writer);
+                switch (property.Name)
+                {
+                    case "mobileResolution":
+                        ReadLegacyScale(property.Value);
+                        break;
+                    case "mobileRealisticSky":
+                    case "depthPrepass":
+                    case "cameraSceneryCollision":
+                        ReadLegacyBoolean(property.Value);
+                        break;
+                    default:
+                        property.WriteTo(writer);
+                        break;
+                }
             }
 
             writer.WriteEndObject();
@@ -121,6 +127,37 @@ public sealed class ClientSettingsStore
         return JsonSerializer.Deserialize(merged, ClientSettingsJsonContext.Default.ClientSettings)
             ?? throw new JsonException("Settings document is null.");
     }
+
+    // Older mobile settings stored a resolution choice and a separate sky preference. Explicit current fields win.
+    private static int ReadLegacyScale(JsonElement value)
+    {
+        var ordinal = value.ValueKind switch
+        {
+            JsonValueKind.String => value.GetString()?.ToUpperInvariant() switch
+            {
+                "HIGH" => 0,
+                "MEDIUM" => 1,
+                "LOW" => 2,
+                _ => -1
+            },
+            JsonValueKind.Number when value.TryGetInt32(out var number) => number,
+            _ => -1
+        };
+        return ordinal switch
+        {
+            0 => 100,
+            1 => 75,
+            2 => 50,
+            _ => throw new JsonException("Invalid mobileResolution.")
+        };
+    }
+
+    private static bool ReadLegacyBoolean(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        _ => throw new JsonException("Invalid legacy boolean setting.")
+    };
 
     public bool QueueSave(ClientSettings settings)
     {
@@ -176,8 +213,8 @@ public sealed class ClientSettingsStore
     }
 }
 
-[JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
-    UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
+[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata, WriteIndented = true,
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
 [JsonSerializable(typeof(ClientSettings))]
 internal sealed partial class ClientSettingsJsonContext : JsonSerializerContext
 {

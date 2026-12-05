@@ -26,9 +26,8 @@ public sealed class MonsterSoundCues(CombatSounds sounds, IMonsterScene scene)
     public void Update(IReadOnlyList<MonsterActorView> monsters, Vector3 listener)
     {
         _seen.Clear();
-        for (var index = 0; index < monsters.Count; index++)
+        foreach (var monster in monsters)
         {
-            var monster = monsters[index];
             _seen.Add(monster.EntityId);
             Step(monster, listener);
         }

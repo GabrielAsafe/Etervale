@@ -1,4 +1,4 @@
-using System.Text;
+using System.Globalization;
 using Microsoft.Xna.Framework;
 using PristonTale.Assets;
 using PristonTale.Engine3D.Formats;
@@ -6,6 +6,9 @@ using PristonTale.Engine3D.Rendering;
 using PristonTale.AssetDump;
 using PristonTale.Contracts.Motion;
 using PristonTale.Contracts.Units;
+
+// The output is read by scripts: a comma decimal separator would be ambiguous inside "(x, y, z)".
+CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 
 if (args.Length == 4 && args[0] == "--export-field-textures")
 {
@@ -17,6 +20,20 @@ if (args.Length == 4 && args[0] == "--export-field-textures")
     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
     {
         Console.Error.WriteLine($"error exporting field textures: {exception.Message}");
+        return 1;
+    }
+}
+
+if (args.Length == 3 && (args[0] is "--prepare-sky-textures" or "--prepare-material-textures"))
+{
+    try
+    {
+        SkyTexturePreparation.Export(args[1], args[2], allMaterials: args[0] == "--prepare-material-textures");
+        return 0;
+    }
+    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
+    {
+        Console.Error.WriteLine($"error preparing textures: {exception.Message}");
         return 1;
     }
 }
@@ -43,6 +60,8 @@ if (args.Length == 0 || args[0] is "-h" or "--help")
     Console.WriteLine(
         "ptdump <asset-path> [--materials] [--lights] [--objects] [--normals] [--motions] [--matbounds] [--physique] [--full]\n" +
         "ptdump --export-field-textures <asset-root> <field-id> <output-directory>\n" +
+        "ptdump --prepare-sky-textures <asset-root> <output-directory>\n" +
+        "ptdump --prepare-material-textures <asset-root> <output-directory>\n" +
         "  Inspects a PristonTale .smd (stage or model), .smb (model) or .inx (index).\n" +
         "  A .bmp/.tga path decodes the texture and prints content stats (size/alpha/grayscale%).");
     return args.Length == 0 ? 1 : 0;
@@ -80,7 +99,7 @@ try
         else
         {
             Console.Error.WriteLine(
-                "error: unrecognized SMD/SMB header (not a known stage, model or binary model signature). " +
+                "error: unrecognized header (not 'SMD Stage data' / 'SMD Model data'). " +
                 "For .inx files keep the .inx extension.");
             return 1;
         }
@@ -95,17 +114,16 @@ catch (Exception ex)
 
 // ---- detection ----------------------------------------------------------------------------
 
-// The SMD header starts with a 24-byte signature. Some model assets use a binary
-// signature instead of an ASCII model name; the reader validates the full header.
+// The SMD header opens with a 24-byte name string (PristonSmdReader.ReadHeader). We only need
+// the leading bytes to tell a stage from a model; the reader itself validates the full prefix.
 static string? DetectSmdKind(string path)
 {
     Span<byte> head = stackalloc byte[SmdLayout.SignatureSize];
     using var fs = File.OpenRead(path);
     var read = fs.Read(head);
-    var name = Encoding.ASCII.GetString(head[..read]);
+    var name = AssetMask.SmdSignature(head[..read]);
     if (name.StartsWith(SmdLayout.StagePrefix, StringComparison.Ordinal)) return "stage";
     if (name.StartsWith(SmdLayout.ModelPrefix, StringComparison.Ordinal)) return "model";
-    if (read == SmdLayout.SignatureSize && PristonSmdReader.HasBinaryModelSignature(head)) return "model";
     return null;
 }
 

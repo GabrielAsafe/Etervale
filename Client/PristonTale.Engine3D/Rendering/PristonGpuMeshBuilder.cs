@@ -19,23 +19,19 @@ internal sealed class PristonGpuMeshBuilder
         PristonMeshDiagnostics Diagnostics,
         BoundingBox Bounds);
 
-    public PristonGpuMesh CreateStaticMesh(ReadOnlySpan<PristonCornerVertex> vertices)
+    public PristonGpuMesh CreateStaticMesh(PristonCornerVertex[] vertices)
     {
         return Upload(PrepareStaticMesh(vertices));
     }
 
-    public PreparedMesh PrepareStaticMesh(ReadOnlySpan<PristonCornerVertex> vertices)
+    public PreparedMesh PrepareStaticMesh(PristonCornerVertex[] vertices)
     {
         var uniqueVertices = new List<PristonCornerVertex>(vertices.Length);
         var vertexLookup = new Dictionary<PristonCornerVertex, int>(vertices.Length);
         var indices = new int[vertices.Length];
-        var min = new Vector3(float.MaxValue);
-        var max = new Vector3(float.MinValue);
         for (var i = 0; i < vertices.Length; i++)
         {
             var vertex = vertices[i];
-            min = Vector3.Min(min, vertex.Position);
-            max = Vector3.Max(max, vertex.Position);
             if (!vertexLookup.TryGetValue(vertex, out var index))
             {
                 index = uniqueVertices.Count;
@@ -50,7 +46,7 @@ internal sealed class PristonGpuMeshBuilder
             BuildStaticVertices(uniqueVertices, indices),
             indices,
             CalculateDiagnostics(uniqueVertices, indices),
-            vertices.IsEmpty ? new BoundingBox(Vector3.Zero, Vector3.Zero) : new BoundingBox(min, max));
+            PristonBinaryUtil.BoundsFrom(vertices.Select(static vertex => vertex.Position)));
     }
 
     internal static long EstimateBytes(PreparedMesh prepared)

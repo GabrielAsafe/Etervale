@@ -57,6 +57,12 @@ public sealed partial class PristonRenderer
 
     public void RequirePreparedTextures() => _textureLoader.RequirePreparedTextures = true;
 
+    public void LogInitialWorldTextureSummary()
+    {
+        _log.Info($"[Cooked] world {_textureLoader.CacheSummary()}; {_textureLoader.AstcCacheSummary()}; "
+            + _textureLoader.CookedStreamSummary);
+    }
+
     public RenderStageHandle AddStage(PristonStage stage, IEnumerable<PristonModel> models) =>
         AddStage(stage, models.Select(static m => new PristonSceneryInstance(m, Matrix.Identity)));
 
@@ -159,7 +165,8 @@ public sealed partial class PristonRenderer
             RebuildRenderBatches();
             stats.Record(StreamingStep.Publish, Stopwatch.GetElapsedTime(publishStarted).TotalMilliseconds);
             LastStreamingStats = stats;
-            _log.Info($"[Stream] upload steps {stats.Source}: {stats.Summary()}");
+            _log.Info($"[Stream] upload steps {stats.Source}: {stats.Summary()}; {_textureLoader.CacheSummary()}; "
+                + _textureLoader.CookedStreamSummary);
             published = true;
             yield return handle;
         }
@@ -359,15 +366,14 @@ public sealed partial class PristonRenderer
 
             if (CanMerge(runtime))
             {
-                var key = CreateStaticMergeKey(runtime);
+                var key = new StaticMergeKey(runtime.Textures[0], runtime.AlphaTest, runtime.TwoSided, runtime.SelfIllum, runtime.BlendState);
                 if (!merged.TryGetValue(key, out var entry))
                 {
-                    merged.Add(key, (runtime, vertices));
+                    entry = (runtime, []);
+                    merged.Add(key, entry);
                 }
-                else
-                {
-                    entry.Vertices.AddRange(vertices);
-                }
+
+                entry.Vertices.AddRange(vertices);
             }
             else
             {
@@ -383,9 +389,9 @@ public sealed partial class PristonRenderer
             var batches = new List<PreparedStaticBatch>(pending.Count);
             foreach (var (material, vertices) in pending)
             {
-                var corners = CollectionsMarshal.AsSpan(vertices);
-                var mesh = material.TextureFormState == 0 ? cpuBuilder.PrepareStaticMesh(corners) : null;
-                var dynamicVertices = mesh is null ? ToDynamicVertices(corners) : [];
+                var array = vertices.ToArray();
+                var mesh = material.TextureFormState == 0 ? cpuBuilder.PrepareStaticMesh(array) : null;
+                var dynamicVertices = mesh is null ? ToDynamicVertices(array) : [];
                 batches.Add(new PreparedStaticBatch(material, mesh, dynamicVertices, CanAggregateShadow(material)));
             }
 
@@ -409,21 +415,16 @@ public sealed partial class PristonRenderer
         }
     }
 
-    internal static bool CanMerge(PristonMaterialRuntime material)
+    private static bool CanMerge(PristonMaterialRuntime material)
     {
         return material.TextureFormState == 0
             && !material.Transparent
             && !material.Water
             && !material.Blinking
             && !material.Wind
-            && material.Layers.Length <= 1
-            && (material.Layer is null || material.Layer.FormState == 0)
+            && !material.HasLayers
             && material.Textures.Length == 1;
     }
-
-    internal static StaticMergeKey CreateStaticMergeKey(PristonMaterialRuntime material) => new(
-        material.Textures.Length == 1 ? material.Textures[0] : null, material.AlphaTest, material.TwoSided, material.SelfIllum,
-        material.BlendType, material.BlendState, material.Transparency, material.BaseOperation, material.Layer, material.Description);
 
     private static bool CanAggregateShadow(PristonMaterialRuntime material)
     {
@@ -442,7 +443,7 @@ public sealed partial class PristonRenderer
 
         foreach (var cell in collector.OrderedCells())
         {
-            var mesh = _meshBuilder.CreateStaticMesh(CollectionsMarshal.AsSpan(cell));
+            var mesh = _meshBuilder.CreateStaticMesh(cell.ToArray());
             handle.ShadowBatches.Add(new RenderBatch([], [], mesh, collector.Material, ForceCastsShadow: true));
         }
     }
@@ -457,13 +458,13 @@ public sealed partial class PristonRenderer
             yield break;
         }
 
-        var cells = collector.OrderedCells().ToArray();
+        var cells = collector.OrderedCells().Select(static cell => cell.ToArray()).ToArray();
         var preparation = Task.Run(() =>
         {
             var prepared = new PristonGpuMeshBuilder.PreparedMesh[cells.Length];
             for (var index = 0; index < cells.Length; index++)
             {
-                prepared[index] = cpuBuilder.PrepareStaticMesh(CollectionsMarshal.AsSpan(cells[index]));
+                prepared[index] = cpuBuilder.PrepareStaticMesh(cells[index]);
             }
 
             return prepared;

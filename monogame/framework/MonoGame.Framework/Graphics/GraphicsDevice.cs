@@ -160,9 +160,6 @@ namespace Microsoft.Xna.Framework.Graphics
         // Etervale fork: the same lock protects the resource registry and the finalization queue at shutdown.
         private readonly Queue<GraphicsResource> _finalizedResources = new Queue<GraphicsResource>();
         private bool _finalizationClosed;
-        private long _finalizationQueued;
-        private long _finalizationDrained;
-        private long _finalizationRejected;
 #endif
 
         // TODO Graphics Device events need implementing
@@ -749,11 +746,6 @@ namespace Microsoft.Xna.Framework.Graphics
                 if (!_finalizationClosed)
                 {
                     _finalizedResources.Enqueue(resource);
-                    _finalizationQueued++;
-                }
-                else
-                {
-                    _finalizationRejected++;
                 }
             }
         }
@@ -775,10 +767,6 @@ namespace Microsoft.Xna.Framework.Graphics
                     resource = _finalizedResources.Dequeue();
                 }
                 resource.DisposeFinalizedResource();
-                lock (_resourcesLock)
-                {
-                    _finalizationDrained++;
-                }
             }
         }
 #endif

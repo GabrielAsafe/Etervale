@@ -87,7 +87,8 @@ internal static class WireMapping
         ItemCode(summary.ArmorKey),
         ItemCode(summary.OffHandKey),
         summary.InVillage,
-        summary.ClanName) { CostumeCode = ItemCode(summary.CostumeKey) };
+        summary.ClanName,
+        ItemCode(summary.CostumeKey));
 
     public static OwnerStatusPacket Status(OwnerState owner) => new(
         owner.Level, owner.Experience, owner.LevelStart, owner.NextLevel, owner.Money,
@@ -95,7 +96,7 @@ internal static class WireMapping
         owner.StatPoints, owner.SkillPoints, owner.Strength, owner.Spirit, owner.Talent, owner.Agility, owner.Health,
         owner.DamageMin, owner.DamageMax, owner.Defence, owner.Absorption, owner.AttackRating, owner.MoveSpeed, owner.AttackRange,
         owner.InventoryRevision, owner.ProgressionRevision, owner.SkillsRevision, owner.EliteSkillPoints, owner.Tier, (byte)owner.BagPage,
-        (byte)owner.WeaponSet, owner.CostumeItemId, ItemCode(owner.CostumeKey));
+        (byte)owner.WeaponSet, owner.CostumeShown);
 
     public static InventoryItemEntry Item(OwnedItemView item) => new(
         item.InstanceId, item.Code, (int)item.Kind, item.Count, item.Anchor, item.Slot, (short)item.Width, (short)item.Height, item.Name, item.Link);

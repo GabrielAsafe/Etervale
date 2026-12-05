@@ -55,8 +55,10 @@ dotnet run --project tools/PristonTale.AssetDump -c Release --no-build -- --expo
 
 | Form | Behavior |
 | --- | --- |
-| `<asset-path> [flags]` | `.inx` index dump; `.bmp`/`.tga` texture stats; `.smd`/`.smb` files by ASCII stage/model signature or the 24-byte binary model signature |
+| `<asset-path> [flags]` | `.inx` index dump; `.bmp`/`.tga` texture stats; other files by header (`SMD Stage data`/`SMD Model data`) |
 | `--export-field-textures <asset-root> <field-id> <output-dir>` | Exactly four arguments; see below |
+| `--prepare-sky-textures <asset-root> <output-dir>` | Prepare sky material pixel chains for an offline DDS cooker |
+| `--prepare-material-textures <asset-root> <output-dir>` | Prepare legacy material pixel chains across the asset tree |
 | no arguments | Usage, exit 1; `-h`/`--help` prints usage, exit 0 |
 
 Flags (case-insensitive; flags that do not apply to the asset kind are ignored):
@@ -73,10 +75,6 @@ Flags (case-insensitive; flags that do not apply to the asset kind are ignored):
 | `--motions` | | | Usable motion slots (slot ≥ 10, state ≠ 0, end > start) with raw and resolved event frames |
 | `--full` | All of the above | All of the above | All of the above |
 
-Binary-header `.smd` and `.smb` models are now recognized by the inspector, using the same header signature the
-engine already accepts. `--objects` shows their geometry and whether their objects have animation keys. This is
-inspection only; it does not convert files or generate `.inx` motion indexes.
-
 Summaries: a stage prints counts, light types (night, lens, dynamic), whether each two-layer material's faces carry a
 second UV set, bounds and material aggregates; a model prints object/material counts, animation, bounds, totals and
 material aggregates; an INX prints its files, LOD groups, motion counts, usable motions and the OR of the motion job
@@ -87,6 +85,23 @@ and writes to `<output-dir>`: `manifest.json` (per texture: path, SHA-256, size,
 use, preview, backup, consuming fields; plus fields that could not be inspected), `originals/<relative path>` (byte
 copies; refuses to overwrite a differing backup) and `previews/<hash16>-<name>.png`. It fails when the field has an
 unresolved texture. Exit 1 with `error exporting field textures: ...` on I/O or data errors.
+
+`--prepare-sky-textures` reads the sky manifest and resolves its model/material texture requests using the production
+readers and sky corrections. It writes one tightly packed RGBA8 file per prepared material variant (all mip levels,
+largest first) and `manifest.json` (`ETERVALE_PREPARED_RGBA_V1`) into an empty directory outside the asset root.
+The manifest carries the source SHA-256, variant key, dimensions, mip count and prepared payload SHA-256. Missing
+or invalid source textures are reported and stay on the original fallback path. The source assets are not modified.
+`--prepare-material-textures` includes the sky-specific requests, scans BMP, TGA, JPEG and PNG files for unmasked
+material variants, and reads SMD/SMB stage and model material requests for opacity variants, layers and animation frames.
+The output uses the same profile and writer; `issues.json` lists unresolved or malformed inputs. The scan does not
+promise that every runtime-generated or relinked request is covered; misses fall back to the original source. UI,
+HUD atlases, glTF packs and generated images use separate preparation paths and are not replaced by this command.
+The separate Summit DDS cooker can consume these prepared levels with `--etervale-prepared <manifest>` and an
+explicit `--output <cooked-root>`. This reuses its DDS writer rather than applying the Summit material or DIB color keys.
+For ASTC 4x4, the prepared cooker accepts `--etervale-astcenc <encoder-executable>` with the same manifest and output.
+It invokes Arm astcenc for each already prepared mip (LDR linear encoding, medium quality) and packs the blocks into
+KTX 1; it does not regenerate mips or change alpha/color values before compression. Encoding is incremental by
+prepared hash, encoder binary hash and output checksum. See [rendering](rendering.md) for the cache contract.
 
 ## GltfExport (`ptgltf`)
 
@@ -115,13 +130,18 @@ dotnet run --project tools/PristonTale.GltfExport -c Release --no-build -- <armo
 | `--lit-stage` | Stages get lit materials instead of the default unlit ones (stage lighting is baked into vertex colours) |
 | `--stage-object` | `.smd`/`.smb` only: play model animation at the field-object rate over its `[160, last]` loop |
 | `--t-pose` | `.inx` only: rebind the biped with horizontal arms; use it for both the armor and its `--anims-only` file |
+| `--strict-textures` | Exit 2 when any texture fell back to the placeholder |
+| `--verbose` | Full exception stacks and temporary-directory cleanup failures |
 
 - Option names are case-insensitive; options that take a value accept it once; any other `--` argument is an error.
 - A physique `.smd` model with a sibling `.smb` is exported skinned to that skeleton.
 - Textures are converted to PNG in a temporary directory that is deleted afterwards.
 - Alpha modes follow the engine's queue (`PristonMaterialRuntimeFactory.Classify`): a cut-out is `MASK` even when
   flagged to draw late (the foliage), a late colour blend or a transparent material is `BLEND`, the rest `OPAQUE`.
-- `PTGLTF_DEBUG=1` prints full exception stacks and cleanup failures. Exit 0 on success, 1 on any error.
+- Each missing or unreadable texture is listed on stderr (`texture fallback: '<name>' (<reason>)`) and counted in the
+  summary.
+- `--verbose` prints full exception stacks and cleanup failures. Exit 0 on success, 1 on any error, 2 under
+  `--strict-textures` when a texture fell back (the file is still written).
 
 ## WorldImport (`ptworld`)
 
@@ -174,7 +194,6 @@ dotnet run --project tools/PristonTale.DevAccounts -c Release --no-build -- add-
 | --- | --- |
 | `--sqlite <path>` | SQLite file; default `data/pristontale.db`; relative paths resolve as described below |
 | `--conn "<npgsql>"` | PostgreSQL instead; exclusive with `--sqlite` |
-| `PT_PG_CONN` (env) | PostgreSQL connection used when neither option is given |
 
 - `add-char`: name 3-16 characters and unused; class by `PlayerClass` name (case-insensitive) or number; level ≥ 1
   (default 1).
@@ -313,7 +332,8 @@ dotnet run --project tools/PristonTale.DataImport -c Release --no-build -- copy 
   already in `assets/` is kept untouched.
 - Refuses (and reports) an SMD whose signature is not one the game's reader knows (`SmdLayout`), a bitmap
   without a `BM`/`A8`/`C8` header, a TGA that is not true colour (stored or run-length) and other damaged headers; exits
-  1 when anything was refused.
+  1 when anything was refused. A file still masked with 0x82 is judged through the mask (`AssetMask`) and copied as it
+  is, since the game reads it.
 - The deep fields' stages that the archive lacked (Stemple, the Heart of Fire, the Crystal Nest and the Land of Nurwn)
   came from a client that masks its data with 0x82: `copy <client> assets --mask 0x82 Field/HeartOfFire Field/CrystalNest
   Field/LandofNurwn Field/SeaA Field/AncientW`.

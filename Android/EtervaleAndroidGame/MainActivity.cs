@@ -1,46 +1,32 @@
+#nullable enable
 using Android.App;
 using Android.Content;
 using Android.Content.PM;
 using Android.OS;
 using Android.Util;
 using Android.Widget;
-using PristonTale.Engine3D.Diagnostics;
-
-[assembly: UsesPermission(Android.Manifest.Permission.Internet)]
+using Microsoft.Xna.Framework;
+using PristonTale;
+using Stopwatch = System.Diagnostics.Stopwatch;
 
 namespace EtervaleAndroidGame;
 
 [Activity(Label = "Etervale", MainLauncher = true, Exported = true,
-    ScreenOrientation = ScreenOrientation.Unspecified)]
+    ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.Keyboard | ConfigChanges.KeyboardHidden |
+        ConfigChanges.ScreenSize | ConfigChanges.ScreenLayout | ConfigChanges.SmallestScreenSize | ConfigChanges.Density | ConfigChanges.UiMode)]
 public sealed partial class MainActivity : Activity
 {
+    private const string SdlActivity = "org.libsdl.app.EtervaleSDLActivity";
+    private static readonly TimeSpan ActivityTimeout = TimeSpan.FromSeconds(15);
     private static int _gameRunning;
-
-    private async Task WaitForSurfaceAsync()
-    {
-        using var activityClass = Java.Lang.Class.ForName("org.libsdl.app.EtervaleSDLActivity")
-            ?? throw new InvalidOperationException("SDL activity class is unavailable.");
-        using var method = activityClass.GetMethod("surfaceReady", Array.Empty<Java.Lang.Class>())
-            ?? throw new InvalidOperationException("SDL readiness method is unavailable.");
-        var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        while (!IsFinishing && !IsDestroyed && System.Diagnostics.Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(15))
-        {
-            using var result = method.Invoke(null, Array.Empty<Java.Lang.Object>());
-            if (result is Java.Lang.Boolean ready && ready.BooleanValue())
-            {
-                return;
-            }
-
-            await Task.Delay(25);
-        }
-
-        throw new InvalidOperationException("SDL surface did not become ready.");
-    }
+    // MonoGame keeps its graphics thread identity for the life of the process.
+    private static readonly Lazy<GameSessionWorker> GameWorker = new(() => new GameSessionWorker());
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
-        MobileDiagnosticTrace.Start(static (tag, message) => Android.Util.Log.Info(tag, message));
         base.OnCreate(savedInstanceState);
+        LauncherTrace($"launcher.create internetGranted={CheckSelfPermission(Android.Manifest.Permission.Internet) == Android.Content.PM.Permission.Granted}");
+        AppContext.SetSwitch("Etervale.Content.ReflectionReaders", false);
 
         RequestWindowFeature(Android.Views.WindowFeatures.NoTitle);
         ActionBar?.Hide();
@@ -135,7 +121,13 @@ public sealed partial class MainActivity : Activity
         var characters = Choice("Gerir personagens",
             "Importar e exportar — Criar, importar e exportar.");
 
-        characters.Click += async (_, _) => await ManageLocalAccountsAsync();
+#if ETERVALE_LOCAL_SERVER
+        characters.Click += async (_, _) =>
+        {
+            LauncherTrace("mode.manage.characters");
+            await ManageLocalAccountsAsync();
+        };
+#endif
 
         var status = new TextView(this)
         {
@@ -148,121 +140,124 @@ public sealed partial class MainActivity : Activity
 
         scroll.AddView(column);
         SetContentView(scroll);
-        MobileDiagnosticTrace.Mark("launcher_view_set");
+        LauncherTrace("launcher.view.ready");
 
-#if !DEBUG
-        offline.Enabled = false;
-        shareLan.Enabled = false;
+#if !ETERVALE_LOCAL_SERVER
+        offline.Enabled = shareLan.Enabled = characters.Enabled = false;
+        status.Text += " — Mundo local e gestão de contas não incluídos nesta compilação.";
 #endif
 
         async Task LaunchAsync(bool local, bool lan, string? endpoint = null)
         {
-            if (_accountOperation) return;
-            if (local && !await ChooseLocalAccountAsync()) return;
-            if (Interlocked.CompareExchange(ref _gameRunning, 1, 0) != 0)
+            LauncherTrace($"launch.request local={local} shareLan={lan} explicitEndpoint={endpoint is not null}");
+            if (_accountOperation || Volatile.Read(ref _gameRunning) != 0)
+            {
                 return;
-
+            }
+#if ETERVALE_LOCAL_SERVER
+            if (local && !await ChooseLocalAccountAsync())
+            {
+                return;
+            }
+#else
+            if (local)
+            {
+                status.Text = "O servidor local não está incluído nesta compilação.";
+                return;
+            }
+#endif
+            if (IsFinishing || IsDestroyed || Interlocked.CompareExchange(ref _gameRunning, 1, 0) != 0)
+            {
+                return;
+            }
             offline.Enabled = shareLan.Enabled = false;
-            multiplayer.Enabled = online.Enabled = false;
-
-            MobileDiagnosticTrace.Mark("auto_start_clicked");
-            status.Text = "A iniciar Game1 (Etervale 3D)...";
-#if DEBUG
+            multiplayer.Enabled = online.Enabled = characters.Enabled = false;
+#if ETERVALE_LOCAL_SERVER
             Microsoft.Extensions.Hosting.IHost? localHost = null;
 #endif
             try
             {
-                // O game loop SDL/Vulkan deve correr numa thread propria.
-                // ETERVALE_ANDROID_CONTENT_V3
-                EtervaleAndroidContentProvider.Configure(this);
-                MobileDiagnosticTrace.Mark("content_provider_configured");
-                // ETERVALE_ANDROID_V5
-                PristonTale.Gameplay.UI.LoginPanel.AndroidKeyboardRequested = EtervaleAndroidSoftKeyboard.SetVisible;
-                PristonTale.Gameplay.UI.Chat.HudChat.AndroidKeyboardRequested = EtervaleAndroidSoftKeyboard.SetVisible;
-                string androidSettingsPath = EtervaleAndroidStartup.PrepareSettings(this);
-                if (GetSystemService(ActivityService) is ActivityManager manager)
+                var privateRoot = FilesDir?.AbsolutePath ?? throw new IOException("Application storage is unavailable.");
+                var root = GetExternalFilesDir(null)?.AbsolutePath ?? privateRoot;
+                var settingsPath = Path.Combine(root, "client-settings.json");
+                var assetRoot = Path.Combine(root, "assets");
+                LauncherTrace($"launch.storage assets={Directory.Exists(assetRoot)} settings={File.Exists(settingsPath)} external={root != privateRoot}");
+                if (!Directory.Exists(assetRoot))
                 {
-                    var memory = new ActivityManager.MemoryInfo();
-                    manager.GetMemoryInfo(memory);
-
-                    bool lowMemory = memory.TotalMem < 3584L * 1024 * 1024;
-
-                    System.Environment.SetEnvironmentVariable(
-                        "ETERVALE_ANDROID_LOW_MEMORY",
-                        lowMemory ? "1" : "0");
-
-                    Log.Info("ETERVALE_3D",
-                        $"RAM total={memory.TotalMem / 1048576} MiB; " +
-                        $"disponivel={memory.AvailMem / 1048576} MiB; " +
-                        $"perfil leve={lowMemory}");
+                    throw new DirectoryNotFoundException(assetRoot);
                 }
-
-                MobileDiagnosticTrace.Mark("settings_prepared");
-#if DEBUG
-                var privateRoot = FilesDir!.AbsolutePath;
+                var provider = new ApkContentProvider(ApplicationContext?.Assets ?? throw new IOException("APK assets are unavailable."));
+#if ETERVALE_LOCAL_SERVER
                 if (local)
                 {
                     status.Text = "A iniciar servidor local...";
-                    var assetsRoot = Path.Combine(Directory.GetCurrentDirectory(), "assets");
-                    localHost = await Task.Run(() =>
-                        EtervaleAndroidServer.StartAsync(privateRoot, assetsRoot, lan));
-
+                    LauncherTrace("local.host.start");
+                    localHost = await Task.Run(() => EtervaleAndroidServer.StartAsync(privateRoot, assetRoot, lan));
+                    LauncherTrace("local.host.ready");
+                    if (IsFinishing || IsDestroyed)
+                    {
+                        throw new System.OperationCanceledException("The launcher closed during local server startup.");
+                    }
                     if (lan && !await ShowLanAddressAsync(privateRoot))
                     {
                         status.Text = "Mundo local cancelado.";
                         return;
                     }
-
-                    androidSettingsPath = EtervaleAndroidServer.LocalSettings(
-                        privateRoot, androidSettingsPath);
+                    using var certificate = System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12FromFile(
+                        Path.Combine(privateRoot, "local-server", "server-certificate.pfx"), null);
+                    var pin = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(certificate.RawData));
+                    endpoint = "tcp://127.0.0.1:10009?cert=" + pin;
                 }
 #endif
-#if DEBUG
-                PristonTale.Gameplay.Screens.Framework.AndroidRegressionSession.LoadOnce(FilesDir!.AbsolutePath);
-#endif
-                // ETERVALE_ANDROID_SDL_BRIDGE_V2
-                // Abre a Activity SDL que cria SurfaceView, contexto JNI e janela nativa.
-                // Espera inicializacao da Activity antes de entrar no Game1.Run().
-                var intent = new Intent();
-                intent.SetClassName(PackageName!, "org.libsdl.app.EtervaleSDLActivity");
-                StartActivity(intent);
-                MobileDiagnosticTrace.Mark("sdl_activity_start_returned");
-                await WaitForSurfaceAsync();
-                MobileDiagnosticTrace.Mark("sdl_surface_ready");
-                await Task.Run(() =>
+                // The selected endpoint is session-only. The ordinary settings and skill profiles remain shared.
+                if (endpoint is not null)
                 {
-                    MobileDiagnosticTrace.Mark("game_constructor_begin");
-                    using var game = new PristonTale.Game1(androidSettingsPath, endpoint);
-                    MobileDiagnosticTrace.Mark("game_run_begin");
-                    game.Run();
-                });
-                status.Text = "Game1 terminou.";
+                    endpoint = PristonTale.Protocol.Transport.TlsTransport.ParseAddress(endpoint).AbsoluteUri;
+                }
+                status.Text = "A iniciar Etervale...";
+                LauncherTrace("launch.session.start");
+                await RunSessionAsync(settingsPath, assetRoot, provider, endpoint);
+                LauncherTrace("launch.session.end");
+                if (!IsDestroyed)
+                {
+                    status.Text = "Jogo terminado.";
+                }
             }
-            catch (Exception ex)
+            catch (Exception exception)
             {
-                var root = ex.GetBaseException();
-                Log.Error("ETERVALE_3D", ex.ToString());
-                status.Text = "Falha ao iniciar o motor 3D: " +
-                    root.GetType().Name + ": " + root.Message;
+                LauncherFailure("launch.session", exception);
+                Log.Error("Etervale", exception.ToString());
+                if (!IsDestroyed)
+                {
+                    status.Text = exception.GetBaseException().Message;
+                }
             }
             finally
             {
-#if DEBUG
+#if ETERVALE_LOCAL_SERVER
                 if (localHost is not null)
                 {
                     await EtervaleAndroidServer.StopAsync(localHost);
                 }
 #endif
                 Interlocked.Exchange(ref _gameRunning, 0);
-                multiplayer.Enabled = online.Enabled = true;
-#if DEBUG
-                offline.Enabled = shareLan.Enabled = true;
+                if (!IsDestroyed)
+                {
+                    multiplayer.Enabled = online.Enabled = true;
+#if ETERVALE_LOCAL_SERVER
+                    offline.Enabled = shareLan.Enabled = characters.Enabled = true;
 #endif
+                }
             }
         }
 
         void Connect(bool lan)
         {
+            LauncherTrace(lan ? "mode.join.lan" : "mode.join.online");
+            if (_accountOperation || Volatile.Read(ref _gameRunning) != 0)
+            {
+                return;
+            }
             var root = FilesDir!.AbsolutePath;
             var saved = Path.Combine(root, lan ? "lan-address.txt" : "online-address.txt");
             var previous = File.Exists(saved) ? File.ReadAllText(saved) : "";
@@ -476,7 +471,9 @@ public sealed partial class MainActivity : Activity
             {
                 try
                 {
+                    LauncherTrace("remote.address.validate");
                     var endpoint = ConnectionAddress();
+                    LauncherTrace("remote.address.valid");
 
 
 
@@ -485,12 +482,15 @@ public sealed partial class MainActivity : Activity
 
                     if (await ChooseRemoteAccountAsync(endpoint))
                     {
+                        LauncherTrace("remote.account.accepted");
                         File.WriteAllText(saved, endpoint);
+                        LauncherTrace("remote.address.saved");
                         await LaunchAsync(false, false, endpoint);
                     }
                 }
                 catch (Exception ex)
                 {
+                    LauncherFailure("remote.connect", ex);
                     message.Text = ex.Message;
                     status.Text = ex.Message;
                 }
@@ -500,16 +500,71 @@ public sealed partial class MainActivity : Activity
         offline.Click += async (_, _) =>
             await LaunchAsync(true, shareLan.Checked);
 
-        multiplayer.Click += (_, _) => Connect(true);
-        online.Click += (_, _) => Connect(false);
+        void OpenConnection(bool lan)
+        {
+            try { Connect(lan); }
+            catch (Exception ex)
+            {
+                LauncherFailure("remote.dialog", ex);
+                status.Text = ex.GetBaseException().Message;
+            }
+        }
 
+        multiplayer.Click += (_, _) => OpenConnection(true);
+        online.Click += (_, _) => OpenConnection(false);
 #if DEBUG
-        // Preservar os testes automatizados que exigem auto-arranque.
-        if (File.Exists(Path.Combine(FilesDir!.AbsolutePath, ".etervale-e2e-request")))
-            column.Post(async () => await LaunchAsync(
-                File.Exists(Path.Combine(FilesDir!.AbsolutePath, "local-server-test")),
-                false));
+        if (Volatile.Read(ref _gameRunning) == 0)
+        {
+            _ = RunBenchmarkAsync();
+        }
+
+        async Task RunBenchmarkAsync()
+        {
+            var root = FilesDir?.AbsolutePath;
+            if (root is null || !PristonTale.Gameplay.Screens.Framework.AndroidBenchmarkSession.LoadOnce(root))
+            {
+                return;
+            }
+
+            try
+            {
+                var saved = Path.Combine(root, "online-address.txt");
+                if (!File.Exists(saved))
+                {
+                    PristonTale.Gameplay.Screens.Framework.AndroidBenchmarkSession.Mark("failed_endpoint_missing");
+                    return;
+                }
+
+                await LaunchAsync(false, false, File.ReadAllText(saved));
+                PristonTale.Gameplay.Screens.Framework.AndroidBenchmarkSession.Mark("session_ended");
+            }
+            catch (Exception)
+            {
+                PristonTale.Gameplay.Screens.Framework.AndroidBenchmarkSession.Mark("failed_launcher");
+            }
+            finally
+            {
+                PristonTale.Gameplay.Screens.Framework.AndroidBenchmarkSession.Reset();
+            }
+        }
 #endif
+
+    }
+
+    // Debug-only launcher diagnostics. Do not write credentials, addresses, pins or packet contents.
+    [System.Diagnostics.Conditional("DEBUG")]
+    private static void LauncherTrace(string stage) => Log.Info("ETERVALE_LAUNCHER", stage);
+
+    [System.Diagnostics.Conditional("DEBUG")]
+    private static void LauncherFailure(string stage, Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            var code = current is System.Net.Sockets.SocketException socket
+                ? $" socketError={socket.SocketErrorCode} nativeError={socket.NativeErrorCode}"
+                : string.Empty;
+            Log.Error("ETERVALE_LAUNCHER", $"{stage}: {current.GetType().FullName} hresult=0x{current.HResult:X8}{code}\n{current.StackTrace}");
+        }
     }
 
     private void CopyConnection(string address)
@@ -541,7 +596,7 @@ public sealed partial class MainActivity : Activity
             StartActivity(chooser);
     }
 
-#if DEBUG
+#if ETERVALE_LOCAL_SERVER
     private Task<bool> ShowLanAddressAsync(string privateRoot)
     {
         using var certificate =
@@ -643,4 +698,107 @@ public sealed partial class MainActivity : Activity
         return result.Task;
     }
 #endif
+
+#nullable restore
+    private async Task RunSessionAsync(string settingsPath, string assetRoot, ApkContentProvider provider, string endpoint)
+    {
+        // Java session operations run on the Android main looper. Only the game runs on the worker.
+        if (IsFinishing || IsDestroyed)
+        {
+            throw new System.OperationCanceledException("The launcher closed before SDL startup.");
+        }
+
+        using var activityClass = Java.Lang.Class.ForName(SdlActivity)
+            ?? throw new InvalidOperationException("SDL activity class is unavailable.");
+        using var stringClass = Java.Lang.Class.ForName("java.lang.String")!;
+        using var runnableClass = Java.Lang.Class.ForName("java.lang.Runnable")!;
+        using var token = new Java.Lang.String(Guid.NewGuid().ToString("N"));
+        using var reserve = activityClass.GetMethod("reserveSession", new[] { stringClass })!;
+        using var open = activityClass.GetMethod("sessionOpen", new[] { stringClass })!;
+        using var ready = activityClass.GetMethod("surfaceReady", new[] { stringClass })!;
+        using var begin = activityClass.GetMethod("beginManagedSession", new[] { stringClass, runnableClass })!;
+        using var complete = activityClass.GetMethod("completeSession", new[] { stringClass })!;
+        using var shutdown = new CancellationTokenSource();
+        using var stop = new Java.Lang.Runnable(shutdown.Cancel);
+        if (!CallFlag(reserve, token))
+        {
+            throw new InvalidOperationException("The previous SDL session has not finished.");
+        }
+
+        try
+        {
+            using var intent = new Intent().SetClassName(PackageName!, SdlActivity);
+            intent.PutExtra("etervale.session", token.ToString());
+            LauncherTrace("sdl.activity.start");
+            StartActivity(intent);
+            await WaitForSurfaceAsync(open, ready, token);
+            LauncherTrace("sdl.surface.ready");
+            if (!CallFlag(begin, token, stop))
+            {
+                throw new InvalidOperationException("SDL surface is no longer ready.");
+            }
+
+            await GameWorker.Value.RunAsync(() =>
+            {
+                if (shutdown.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                TitleContainer.ContentProvider = provider;
+                try
+                {
+                    LauncherTrace($"game.worker.start managedThread={System.Environment.CurrentManagedThreadId}");
+                    using var input = new AndroidClientInput();
+                    using var game = new Game1(settingsPath, assetRoot, surfaceOwnedDisplay: true,
+                        shutdownRequested: shutdown.Token, platformInput: input, serverAddressOverride: endpoint);
+                    LauncherTrace("game.run.start");
+                    game.RunHosted();
+                    LauncherTrace("game.run.end");
+                }
+                finally
+                {
+                    TitleContainer.ContentProvider = null;
+                }
+            });
+        }
+        finally
+        {
+            // No call to nativeQuit or release of the Java reservation before the worker has disposed Game1.
+            using var ignored = complete.Invoke(null, new Java.Lang.Object[] { token });
+            var started = Stopwatch.GetTimestamp();
+            while (CallFlag(open, token))
+            {
+                if (Stopwatch.GetElapsedTime(started) >= ActivityTimeout)
+                {
+                    throw new InvalidOperationException("SDL activity has not completed teardown; a new game cannot start yet.");
+                }
+
+                await Task.Delay(25);
+            }
+        }
+    }
+
+    private async Task WaitForSurfaceAsync(Java.Lang.Reflect.Method open, Java.Lang.Reflect.Method ready, Java.Lang.String token)
+    {
+        var started = Stopwatch.GetTimestamp();
+        while (!IsFinishing && !IsDestroyed && Stopwatch.GetElapsedTime(started) < ActivityTimeout && CallFlag(open, token))
+        {
+            if (CallFlag(ready, token))
+            {
+                return;
+            }
+
+            await Task.Delay(25);
+        }
+
+        LauncherTrace($"sdl.surface.unavailable finishing={IsFinishing} destroyed={IsDestroyed} reservation={CallFlag(open, token)}");
+        throw new InvalidOperationException("SDL activity closed or its surface did not become ready.");
+    }
+
+    private static bool CallFlag(Java.Lang.Reflect.Method method, params Java.Lang.Object[] arguments)
+    {
+        using var result = method.Invoke(null, arguments);
+        return result is Java.Lang.Boolean value && value.BooleanValue();
+    }
 }

@@ -13,11 +13,13 @@ public sealed record PlayerAppearanceInfo(
     int Level,
     string WeaponKey = "", string ArmorKey = "", string OffHandKey = "", bool InVillage = false)
 {
+    // The worn costume's key, empty for none.
+    public string CostumeKey { get; init; } = "";
+
     // Premium looks: the helper pet (1 Terry, 2 Nepsys, 3 Io, 4 Mute), the Phoenix and the big head (1 or 2).
     public int HelperPet { get; init; }
     public bool Phoenix { get; init; }
     public int BigHead { get; init; }
-    public string CostumeKey { get; init; } = "";
 
     // How the held weapon and off-hand item glow.
     public Simulation.Items.HeldItemGlow WeaponGlow { get; init; } = Simulation.Items.HeldItemGlow.None;

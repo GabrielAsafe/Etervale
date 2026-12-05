@@ -726,8 +726,7 @@ internal sealed class PresenceDecoder : IEventHandleReader
             EliteSkillPoints = status.EliteSkillPoints,
             BagPage = status.BagPage,
             WeaponSet = status.WeaponSet,
-            CostumeItemId = status.CostumeItemId,
-            CostumeKey = ItemCodes.KeyOf(status.CostumeCode),
+            CostumeShown = status.CostumeShown,
             Skills = _skills
         };
         return new PresenceUpdate(_tick, [], [], [], [], FieldId) { Owner = _ownerItems.Apply(owner) };

@@ -1,5 +1,5 @@
-#if DEBUG
-using System.Text.Json.Nodes;
+#nullable enable
+#if ETERVALE_LOCAL_SERVER
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -19,7 +19,9 @@ internal static class EtervaleAndroidServer
         var db = Path.Combine(root, "pristontale.db");
 
         if (!File.Exists(db))
+        {
             throw new FileNotFoundException("Local world database missing", db);
+        }
 
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
         {
@@ -35,6 +37,7 @@ internal static class EtervaleAndroidServer
                 ["Database:SaveJournalPath"] = Path.Combine(root, "save-journal"),
                 ["Assets:Root"] = assetsRoot,
                 ["Assets:AllowMissingTerrain"] = "false",
+                ["Assets:RequireImportedCatalog"] = "true",
                 ["Network:BindAddress"] = shareLan ? "0.0.0.0" : "127.0.0.1",
                 ["Network:Port"] = "10009",
                 ["Network:Certificate:Path"] = Path.Combine(root, "server-certificate.pfx")
@@ -81,18 +84,6 @@ internal static class EtervaleAndroidServer
         }
     }
 
-    public static string LocalSettings(string privateRoot, string original)
-    {
-        var path = Path.Combine(privateRoot, "client-settings-local.json");
-        var source = File.Exists(path) ? path : original;
-        var settings = JsonNode.Parse(File.ReadAllText(source))!.AsObject();
-
-        settings["serverAddress"] = "tcp://127.0.0.1:10009";
-
-        File.WriteAllText(path, settings.ToJsonString());
-        return path;
-    }
-
     public static async Task StopAsync(IHost host)
     {
         try
@@ -109,9 +100,13 @@ internal static class EtervaleAndroidServer
             try
             {
                 if (host is IAsyncDisposable asyncDisposable)
+                {
                     await asyncDisposable.DisposeAsync();
+                }
                 else
+                {
                     host.Dispose();
+                }
             }
             catch (Exception ex)
             {
@@ -149,17 +144,26 @@ internal static class EtervaleAndroidServer
             TState state, Exception? exception,
             Func<TState, Exception?, string> formatter)
         {
-            if (!IsEnabled(level)) return;
+            if (!IsEnabled(level))
+            {
+                return;
+            }
 
             var message = category + ": " + formatter(state, exception);
 
             if (exception is not null)
+            {
                 message += "\\n" + exception;
+            }
 
             if (level >= LogLevel.Error)
+            {
                 Android.Util.Log.Error("ETERVALE_SERVER", message);
+            }
             else
+            {
                 Android.Util.Log.Info("ETERVALE_SERVER", message);
+            }
         }
     }
 }

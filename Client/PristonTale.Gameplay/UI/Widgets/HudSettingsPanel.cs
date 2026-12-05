@@ -23,27 +23,13 @@ internal sealed class HudSettingsPanel
     private static readonly GraphicsQuality[] Presets = [GraphicsQuality.Low, GraphicsQuality.Medium, GraphicsQuality.High, GraphicsQuality.Ultra];
     private static readonly int[] ShadowUpdateRates = [30, 60, 120, 0];
     private readonly PresentationSettings _settings;
-    private const int RowsPerPage = 11;
-    private const int DesktopPageCount = 3;
-    private const int MobilePageCount = 2;
-    private readonly bool _mobile;
-    private int PageCount => _mobile ? MobilePageCount : DesktopPageCount;
-    private const int MobileRowHeight = 34;
-    private readonly string[] _mobileLabels = new string[6];
-    private readonly string[] _labels = new string[21];
-    private int _page;
-    private static Rectangle PreviousPage => new(BoxX + 22, BoxY + 294, 105, 25);
-    private static Rectangle NextPage => new(BoxX + 208, BoxY + 294, 105, 25);
+    private readonly string[] _labels = new string[20];
     private ClientSettings _labelSettings;
-    private string _labelLanguage = string.Empty;
 
-    public HudSettingsPanel(PresentationSettings settings)
-    {
-        _settings = settings;
-        _mobile = OperatingSystem.IsAndroid();
-    }
+    public HudSettingsPanel(PresentationSettings settings) => _settings = settings;
 
-    private static Rectangle MobileRow(int row) => new(BoxX + 24, BoxY + 64 + row * MobileRowHeight, SizeW * 32 + 64 - 48, MobileRowHeight - 1);
+    // The first four settings belong to a desktop window; the mobile surface is controlled by its host.
+    private int FirstSetting => _settings.SurfaceOwnedDisplay ? 4 : 0;
 
     public static Rectangle Box => HudPainter.HelpBoxBounds(BoxX, BoxY, SizeW, SizeH);
     public static Rectangle Title => HudPainter.HelpBoxTitle(BoxX, BoxY, SizeW);
@@ -58,38 +44,15 @@ internal sealed class HudSettingsPanel
             return;
         }
 
-        if (PreviousPage.Contains(pointer))
-        {
-            _page = (_page - 1 + PageCount) % PageCount;
-            return;
-        }
-
-        if (NextPage.Contains(pointer))
-        {
-            _page = (_page + 1) % PageCount;
-            return;
-        }
-
-        if (_mobile)
-        {
-            ClickMobile(pointer, backwards);
-            return;
-        }
-
-        if (_page >= 2)
-        {
-            return;
-        }
-
         var current = _settings.Requested;
-        for (var localRow = 0; localRow < RowsPerPage; localRow++)
+        var first = FirstSetting;
+        for (var row = first; row < _labels.Length; row++)
         {
-            if (!Row(localRow).Contains(pointer))
+            if (!Row(row - first).Contains(pointer))
             {
                 continue;
             }
 
-            var row = _page * RowsPerPage + localRow;
             var direction = backwards ? -1 : 1;
             _settings.Requested = row switch
             {
@@ -104,7 +67,7 @@ internal sealed class HudSettingsPanel
                 8 => current with { BackgroundMaxFps = Cycle(FrameLimits, current.BackgroundMaxFps, direction) },
                 9 => current with { Quality = GraphicsQuality.Custom, AntiAliasing = (AntiAliasingMode)(((int)current.AntiAliasing + direction + AntiAliasingModes) % AntiAliasingModes) },
                 10 => current with { Quality = GraphicsQuality.Custom, ShadowMapSize = Cycle(ShadowSizes, current.ShadowMapSize, direction) },
-                11 => current.WithQuality(NextPreset(current.Quality, direction)),
+                11 => _settings.SurfaceOwnedDisplay ? MobileGraphicsPolicy.Apply(current, NextPreset(current.Quality, direction)) : current.WithQuality(NextPreset(current.Quality, direction)),
                 12 => current with { Quality = GraphicsQuality.Custom, ShadowUpdateRate = Cycle(ShadowUpdateRates, current.ShadowUpdateRate, direction) },
                 13 => current with { Quality = GraphicsQuality.Custom, ShadowsEnabled = !current.ShadowsEnabled },
                 14 => current with { ClassicTargetHealthBar = !current.ClassicTargetHealthBar },
@@ -113,37 +76,8 @@ internal sealed class HudSettingsPanel
                 17 => current with { RealisticSky = !current.RealisticSky },
                 18 => current with { Quality = GraphicsQuality.Custom, CloudQuality = (CloudQuality)(((int)current.CloudQuality + direction + CloudQualities) % CloudQualities) },
                 19 => current with { Language = NextLanguage(current.Language, direction) },
-                20 => current with { CameraSceneryCollision = !current.CameraSceneryCollision },
                 _ => current
             };
-            return;
-        }
-    }
-
-    private void ClickMobile(Point pointer, bool backwards)
-    {
-        var current = _settings.Requested;
-        for (var row = 0; row < (_page == 0 ? 2 : _mobileLabels.Length); row++)
-        {
-            if (!MobileRow(row).Contains(pointer))
-            {
-                continue;
-            }
-
-            _settings.Requested = _page == 0
-                ? row == 0
-                    ? MobileGraphicsPolicy.Apply(current with { MobileResolution = MobileGraphicsPolicy.NextResolution(current.MobileResolution, backwards) })
-                    : MobileGraphicsPolicy.Apply(current with { MobileRealisticSky = !current.MobileRealisticSky })
-                : row switch
-                {
-                    0 => current with { MusicEnabled = !current.MusicEnabled },
-                    1 => current with { SoundEnabled = !current.SoundEnabled },
-                    2 => current with { ClassicTargetHealthBar = !current.ClassicTargetHealthBar },
-                    3 => current with { ClassicNamePlates = !current.ClassicNamePlates },
-                    4 => current with { Language = NextLanguage(current.Language, backwards ? -1 : 1) },
-                    5 => current with { CameraSceneryCollision = !current.CameraSceneryCollision },
-                    _ => current
-                };
             return;
         }
     }
@@ -154,44 +88,22 @@ internal sealed class HudSettingsPanel
         painter.HelpBox(BoxX, BoxY, SizeW, SizeH);
         var title = Title;
         painter.Sprite(HudArt.HelpTitle, title.X, title.Y);
-        var titleKey = _mobile ? (_page == 0 ? "Settings.MobileGraphics" : "Settings.Title") : _page switch
+        painter.TextCentered(ClientText.Get("Settings.Title"), title.Left, title.Right, title.Y + 7, HudTextColors.BoxTitle);
+        var first = FirstSetting;
+        for (var index = first; index < _labels.Length; index++)
         {
-            0 => "Settings.Title",
-            1 => "Settings.PageGraphics",
-            _ => "Settings.PageKeys"
-        };
-        painter.TextCentered(ClientText.Get(titleKey), title.Left, title.Right, title.Y + 7, HudTextColors.BoxTitle);
-        for (var localRow = 0; localRow < (_mobile ? (_page == 0 ? 2 : _mobileLabels.Length) : RowsPerPage); localRow++)
-        {
-            var row = _mobile ? MobileRow(localRow) : Row(localRow);
-            var index = _page * RowsPerPage + localRow;
-            string text = _mobile ? (_page == 0 ? _labels[localRow] : _mobileLabels[localRow]) : _page switch
-            {
-                0 or 1 when index < _labels.Length => _labels[index],
-                2 => ClientText.Get("Settings.Keys" + (localRow + 1)),
-                _ => null
-            };
-            if (text is null)
-            {
-                continue;
-            }
-
-            if (_page < 2 && row.Contains(pointer))
+            var row = Row(index - first);
+            if (row.Contains(pointer))
             {
                 painter.Fill(row, Color.FromNonPremultiplied(255, 200, 0, 64));
             }
 
-            painter.Text(painter.Fit(text, row.Width - 8), row.X + 6, row.Y + (_mobile ? 9 : 1));
+            painter.Text(painter.Fit(_labels[index], row.Width - 8), row.X + 6, row.Y + 1);
         }
 
-        painter.Text(ClientText.Get("Settings.PrevPage") + $" ({_page + 1}/{PageCount})", PreviousPage.X, PreviousPage.Y + 3,
-            PreviousPage.Contains(pointer) ? HudTextColors.Marked : HudTextColors.Hint);
-        painter.Text(ClientText.Get("Settings.NextPage"), NextPage.X, NextPage.Y + 3,
-            NextPage.Contains(pointer) ? HudTextColors.Marked : HudTextColors.Hint);
-        var notes = Row(18);
+        var notes = Row(_labels.Length - first);
         painter.Text(painter.Fit(_settings.EffectiveDisplay, notes.Width - 8), notes.X + 6, notes.Y + 6, HudTextColors.Hint);
-        var hint = ClientText.Get(_settings.Message.Length > 0 ? "Settings.NeedsAttention" :
-            _mobile ? "Settings.MobileHint" : _page == 2 ? "Settings.ReferenceOnly" : "Settings.Hint");
+        var hint = ClientText.Get(_settings.Message.Length > 0 ? "Settings.NeedsAttention" : "Settings.Hint");
         painter.Text(hint, notes.X + 6, notes.Y + 6 + RowHeight, _settings.Message.Length > 0 ? Color.Orange : HudTextColors.Hint);
         var ok = OkButton;
         painter.Sprite(HudArt.HelpButton, ok.X - 9, ok.Y - 4);
@@ -285,27 +197,12 @@ internal sealed class HudSettingsPanel
     private void RefreshLabels()
     {
         var settings = _settings.Requested;
-        if (_labelSettings == settings && _labelLanguage == ClientText.Language)
+        if (_labelSettings == settings)
         {
             return;
         }
 
         _labelSettings = settings;
-        _labelLanguage = ClientText.Language;
-        if (_mobile)
-        {
-            _labels[0] = ClientText.Format("Settings.MobileResolution", ClientText.Get("Settings.MobileResolution." + settings.MobileResolution),
-                MobileGraphicsPolicy.ScalePercent(settings.MobileResolution));
-            _labels[1] = ClientText.Get(settings.MobileRealisticSky ? "Settings.MobileSkyOn" : "Settings.MobileSkyOff");
-            _mobileLabels[0] = ClientText.Get(settings.MusicEnabled ? "Settings.MusicOn" : "Settings.MusicOff");
-            _mobileLabels[1] = ClientText.Get(settings.SoundEnabled ? "Settings.SoundOn" : "Settings.SoundOff");
-            _mobileLabels[2] = ClientText.Get(settings.ClassicTargetHealthBar ? "Settings.TargetHealthClassic" : "Settings.TargetHealthAlways");
-            _mobileLabels[3] = ClientText.Get(settings.ClassicNamePlates ? "Settings.NamePlatesClassic" : "Settings.NamePlatesCompact");
-            _mobileLabels[4] = ClientText.Format("Settings.Language", ClientText.Get("Language." + settings.Language));
-            _mobileLabels[5] = ClientText.Get(settings.CameraSceneryCollision ? "Settings.CameraCollisionOn" : "Settings.CameraCollisionOff");
-            return;
-        }
-
         _labels[0] = ClientText.Format("Settings.Window", ClientText.Get("Settings.WindowMode." + settings.WindowMode));
         _labels[1] = settings.Monitor < 0 ? ClientText.Get("Settings.MonitorCurrent") : ClientText.Format("Settings.Monitor", settings.Monitor);
         _labels[2] = settings.WindowMode == WindowMode.Borderless
@@ -336,7 +233,6 @@ internal sealed class HudSettingsPanel
         _labels[17] = ClientText.Get(settings.RealisticSky ? "Settings.SkyRealistic" : "Settings.SkyClassic");
         _labels[18] = ClientText.Format("Settings.Clouds", ClientText.Get("Settings.Clouds." + settings.CloudQuality));
         _labels[19] = ClientText.Format("Settings.Language", ClientText.Get("Language." + settings.Language));
-        _labels[20] = ClientText.Get(settings.CameraSceneryCollision ? "Settings.CameraCollisionOn" : "Settings.CameraCollisionOff");
     }
 
     private static string NextLanguage(string language, int direction)

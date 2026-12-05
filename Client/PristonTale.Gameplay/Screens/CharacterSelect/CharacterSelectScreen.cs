@@ -3,7 +3,6 @@ using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
 using PristonTale.Effects.Vfx;
 using PristonTale.Engine3D.Formats;
-using PristonTale.Engine3D.Diagnostics;
 using PristonTale.Engine3D.Rendering;
 using PristonTale.Gameplay.Audio;
 using PristonTale.Gameplay.Effects;
@@ -61,7 +60,7 @@ public sealed class CharacterSelectScreen : GameScreen
     private int _hoveredIndex = -1;
     private int _selectedIndex = -1;
 #if DEBUG
-    private bool _regressionRosterReady;
+    private bool _benchmarkRosterReady;
 #endif
     private bool _hoverNewCharacter;
 
@@ -72,6 +71,7 @@ public sealed class CharacterSelectScreen : GameScreen
     private int _faceHovered = -1;
     private int _raceHovered = -1;
     private TextInputField _nameField;
+    private bool _mobileNameInput;
 
     private enum State { CharacterSelect = 0, RaceSelect = 1, JobSelect = 2, FaceSelect = 3, Name = 4 }
     private enum Busy { None, LoadingRoster, PreparingRoster, PreparingJobLineup, Entering, Deleting, Creating }
@@ -99,30 +99,16 @@ public sealed class CharacterSelectScreen : GameScreen
 
     public override void Enter()
     {
-        // Authentication is already complete. Request the roster while constructing the local scene.
-        // The result is still consumed by PollRoster only after Enter has returned.
-        var overlapRoster = OperatingSystem.IsAndroid();
-        if (overlapRoster)
-        {
-            BeginLoadRoster();
-        }
-
-        MobileDiagnosticTrace.Mark("charselect_scene_begin");
-        _renderer = new PristonRenderer(Context.GraphicsDevice, Context.Content, Context.Log, Context.Presentation);
+        _renderer = new PristonRenderer(Context.GraphicsDevice, Context.Content, Context.Log, Context.Presentation,
+            cookedAssetRoot: Context.AssetRoot);
 
         ConfigureLighting(_renderer);
-        MobileDiagnosticTrace.Mark("charselect_renderer_ready");
 
         var stage = _reader.ReadStage(AssetPath(LoginStagePath));
-        MobileDiagnosticTrace.Mark("charselect_stage_parsed");
-
         _renderer.AddStage(stage, Array.Empty<PristonModel>());
-        MobileDiagnosticTrace.Mark("charselect_stage_uploaded");
-        MobileDiagnosticTrace.Mark("charselect_stage_ready");
 
         _cameraCtl = new CharacterSelectCamera(Context.GraphicsDevice, (int)State.CharacterSelect);
         _scene = new CharacterSelectScene(_renderer, _actorLoader, Context.AssetRoot, _cameraCtl, stage, Context.Log);
-        MobileDiagnosticTrace.Mark("charselect_scene_ready");
 
         _nameField = new TextInputField { MaxLength = MaxNameLength };
 
@@ -131,11 +117,7 @@ public sealed class CharacterSelectScreen : GameScreen
         _view = new CharacterSelectView(Context.SpriteBatch, Context.Font, _assets, _cameraCtl);
         InitEffects();
         _audio = LoginAudio.CharacterSelect(Context.Audio);
-        MobileDiagnosticTrace.Mark("charselect_ui_ready");
-        if (!overlapRoster)
-        {
-            BeginLoadRoster();
-        }
+        BeginLoadRoster();
     }
 
     private void InitEffects()
@@ -199,6 +181,23 @@ public sealed class CharacterSelectScreen : GameScreen
             }
         }
 
+        if (Context.PlatformInput is { } input)
+        {
+            var editingName = Context.IsWindowActive && !Context.Presentation.AwaitingConfirmation && _busy == Busy.None
+                && _state is State.FaceSelect or State.Name;
+            var viewport = Context.GraphicsDevice.Viewport;
+            var namePosition = CharSelectLayout.FaceInputPosition(viewport);
+            var nameHit = new Rectangle((int)namePosition.X - 8, (int)namePosition.Y - 8, 200, 36);
+            if (editingName && (!_mobileNameInput || Clicked(mouse) && nameHit.Contains(mouse.X, mouse.Y)))
+            {
+                input.ShowTextInput();
+            }
+            else if (!editingName && _mobileNameInput)
+            {
+                input.HideTextInput();
+            }
+            _mobileNameInput = editingName;
+        }
         _lastMouse = mouse;
         _lastKeyboard = keyboard;
     }
@@ -217,7 +216,6 @@ public sealed class CharacterSelectScreen : GameScreen
         _busy = Busy.LoadingRoster;
         _errorMessage = string.Empty;
         ResetBackendCall();
-        MobileDiagnosticTrace.Mark("charselect_roster_request");
         _rosterTask = Context.Backend.ListCharactersAsync(_backendCts.Token);
     }
 
@@ -255,7 +253,6 @@ public sealed class CharacterSelectScreen : GameScreen
 
         if (_rosterTask.IsCompletedSuccessfully)
         {
-            MobileDiagnosticTrace.Mark("charselect_roster_response_observed");
             _pendingRoster = _rosterTask.Result;
             _rosterTask = null;
             _rosterPreparationTask = _scene.PrepareRosterAsync(_pendingRoster, _backendCts.Token);
@@ -265,8 +262,7 @@ public sealed class CharacterSelectScreen : GameScreen
 
         Context.Log.Error("[CharSelect] character-list request failed", _rosterTask.Exception?.GetBaseException());
 #if DEBUG
-        AndroidRegressionSession.Mark("failed_roster");
-        AndroidRegressionSession.CancelSelection();
+        AndroidBenchmarkSession.Mark("failed_roster");
 #endif
         _rosterTask = null;
         _errorMessage = ClientText.Get("CharSelect.LoadFailed");
@@ -283,12 +279,10 @@ public sealed class CharacterSelectScreen : GameScreen
 
         if (_rosterPreparationTask.IsCompletedSuccessfully)
         {
-            MobileDiagnosticTrace.Mark("charselect_roster_cpu_ready");
             BuildCharacters(_pendingRoster);
-            MobileDiagnosticTrace.Mark("charselect_roster_gpu_ready");
 #if DEBUG
-            _regressionRosterReady = true;
-            AndroidRegressionSession.Mark("roster_ready");
+            _benchmarkRosterReady = true;
+            AndroidBenchmarkSession.Mark("roster_ready");
 #endif
             _errorMessage = string.Empty;
         }
@@ -296,8 +290,7 @@ public sealed class CharacterSelectScreen : GameScreen
         {
             Context.Log.Error("[CharSelect] roster actor preparation failed", _rosterPreparationTask.Exception?.GetBaseException());
 #if DEBUG
-            AndroidRegressionSession.Mark("failed_roster_assets");
-            AndroidRegressionSession.CancelSelection();
+            AndroidBenchmarkSession.Mark("failed_roster_assets");
 #endif
             _errorMessage = ClientText.Get("CharSelect.ModelsFailed");
         }
@@ -318,20 +311,20 @@ public sealed class CharacterSelectScreen : GameScreen
     private void UpdateCharacterSelect(MouseState mouse)
     {
 #if DEBUG
-        if (_regressionRosterReady && AndroidRegressionSession.TakeCharacter() is { } character)
+        if (_benchmarkRosterReady && AndroidBenchmarkSession.TakeCharacter() is { } name)
         {
             for (var index = 0; index < _scene.RosterCount; index++)
             {
-                if (string.Equals(_scene.RosterSummary(index).Name, character, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(_scene.RosterSummary(index).Name, name, StringComparison.OrdinalIgnoreCase))
                 {
                     _selectedIndex = index;
-                    AndroidRegressionSession.Mark("character_selected");
+                    AndroidBenchmarkSession.Mark("character_selected");
                     BeginEnterWorld();
                     return;
                 }
             }
 
-            AndroidRegressionSession.Mark("failed_character_not_found");
+            AndroidBenchmarkSession.Mark("failed_character_not_found");
             return;
         }
 #endif
@@ -454,12 +447,12 @@ public sealed class CharacterSelectScreen : GameScreen
             Context.RequestScreen(new GameplayScreen(Context, entered));
             return;
         }
+#if DEBUG
+        AndroidBenchmarkSession.Mark("failed_enter_world");
+#endif
         _errorMessage = _enterTask.IsCompletedSuccessfully
             ? ClientText.Get("CharSelect.EnterFailure." + _enterTask.Result.Failure)
             : ClientText.Get("CharSelect.Unreachable");
-#if DEBUG
-        AndroidRegressionSession.Mark("failed_enter_world");
-#endif
         _enterTask = null;
         _busy = Busy.None;
         _state = State.CharacterSelect;
@@ -637,8 +630,6 @@ public sealed class CharacterSelectScreen : GameScreen
 
         _state = State.FaceSelect;
         _errorMessage = string.Empty;
-
-        LoginPanel.AndroidKeyboardRequested?.Invoke(true);
     }
 
     private void ReturnChosenJobToLineup() => _scene.ReturnToLineup(_jobSelected);
@@ -646,20 +637,6 @@ public sealed class CharacterSelectScreen : GameScreen
     private void UpdateFaceSelect(MouseState mouse, ReadOnlySpan<char> typed, double dtSeconds)
     {
         _nameField.Update(typed, dtSeconds);
-
-        if (OperatingSystem.IsAndroid() && _nameField.Focused)
-        {
-            var keyboard = Keyboard.GetState();
-
-            if ((keyboard.IsKeyDown(Keys.Enter)
-                && !_lastKeyboard.IsKeyDown(Keys.Enter))
-                || typed.IndexOf('\n') >= 0
-                || typed.IndexOf('\r') >= 0)
-            {
-                CloseNameKeyboard();
-                return;
-            }
-        }
         _faceHovered = -1;
         for (var index = 0; index < CharSelectLayout.FacesPerJob; index++)
         {
@@ -675,16 +652,6 @@ public sealed class CharacterSelectScreen : GameScreen
             return;
         }
         var cursor = new Vector2(mouse.X, mouse.Y);
-
-        if (OperatingSystem.IsAndroid()
-            && CharSelectLayout.FaceNameHit(Context.GraphicsDevice.Viewport, mouse.Position))
-        {
-            _nameField.Focused = true;
-            LoginPanel.AndroidKeyboardRequested?.Invoke(true);
-            return;
-        }
-
-        CloseNameKeyboard();
 
         for (var i = 0; i < CharSelectLayout.FacesPerJob; i++)
         {
@@ -703,15 +670,6 @@ public sealed class CharacterSelectScreen : GameScreen
         {
             return;
         }
-    }
-
-    private void CloseNameKeyboard()
-    {
-        if (!OperatingSystem.IsAndroid() || !_nameField.Focused)
-            return;
-
-        _nameField.Focused = false;
-        LoginPanel.AndroidKeyboardRequested?.Invoke(false);
     }
 
     private bool HandleCreateButtons(Vector2 cursor)
@@ -786,7 +744,6 @@ public sealed class CharacterSelectScreen : GameScreen
                 _scene.CloseFacePreview();
                 _jobSelected = -1;
                 _nameField.Focused = false;
-                LoginPanel.AndroidKeyboardRequested?.Invoke(false);
                 _assets.ClearFaceThumbs();
                 _state = State.JobSelect;
                 break;
@@ -805,12 +762,10 @@ public sealed class CharacterSelectScreen : GameScreen
         if (string.IsNullOrEmpty(name))
         {
             _errorMessage = ClientText.Get("CharSelect.EnterName");
-            LoginPanel.AndroidKeyboardRequested?.Invoke(true);
             return;
         }
         _audio.Play(LoginCue.GameStart);
         _errorMessage = string.Empty;
-        LoginPanel.AndroidKeyboardRequested?.Invoke(false);
         _busy = Busy.Creating;
         ResetBackendCall();
         _createTask = Context.Backend.CreateCharacterAsync(name, _scene.JobClass(_jobSelected), _faceIndex, _backendCts.Token);
@@ -853,8 +808,7 @@ public sealed class CharacterSelectScreen : GameScreen
         viewModel.FacePortrait = RenderFacePortrait(viewport);
 
         Context.GraphicsDevice.Clear(LoginClearColor);
-        _renderer.Draw(_cameraCtl.Camera,
-            MobileGraphicsPolicy.LowMemory ? 25 : 100);
+        _renderer.Draw(_cameraCtl.Camera);
 
         // Effects retain scene depth; the 2D view must remain last.
         if (_vfx is not null)
@@ -933,9 +887,6 @@ public sealed class CharacterSelectScreen : GameScreen
 
     public override void Dispose()
     {
-        if (_nameField?.Focused == true)
-            LoginPanel.AndroidKeyboardRequested?.Invoke(false);
-
         _backendCts?.Cancel();
         _backendCts?.Dispose();
         _audio?.Dispose();

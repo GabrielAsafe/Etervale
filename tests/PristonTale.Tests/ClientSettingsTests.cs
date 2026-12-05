@@ -8,7 +8,6 @@ internal static class ClientSettingsTests
 {
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
-        yield return ("apk67: generated settings JSON matches the existing contract", GeneratedSettingsAsync);
         yield return ("settings validate limits without restricting valid monitor modes", ValidationAsync);
         yield return ("older settings inherit the current shadow refresh default", OlderDefaultsAsync);
         yield return ("older boolean distance fog settings load as fog modes", BooleanDistanceFogAsync);
@@ -16,56 +15,7 @@ internal static class ClientSettingsTests
         yield return ("invalid and future settings documents survive attempted saves", PreserveInvalidAsync);
         yield return ("settings write failures are observable without faulting gameplay", WriteFailureAsync);
         yield return ("frame pacing has no catch-up bursts and separates foreground limits", PacingAsync);
-        yield return ("scaled scene preserves native output and unscaled subviewports", SceneScaleAsync);
-        yield return ("sky target format preserves desktop and physical sky precision", SkyTargetFormatAsync);
-        yield return ("mobile graphics defaults and explicit choices preserve unrelated settings", MobileGraphicsAsync);
-        yield return ("optional Android depth prepass preserves required rendering paths", OptionalDepthPrepassAsync);
-        yield return ("GPU diagnostics distinguish absent samples from zero elapsed time", GpuProbeAsync);
-        yield return ("GPU diagnostics group mobile target intervals without changing desktop sections", GpuTargetBoundariesAsync);
         yield return ("a texture named with another extension is found in the subfolder its name points to", TextureExtensionAsync);
-        yield return ("opening textures use only a configured Ricarten directory fallback after the source folder", TextureScopedFallbackAsync);
-        yield return ("opening NPC E resolves only mm.bmp through the original TN-006 model directory", OpeningNpcTextureFallbackAsync);
-    }
-
-    private static async Task GeneratedSettingsAsync()
-    {
-        var settings = MobileGraphicsPolicy.Apply(new ClientSettings { ServerAddress = "example.invalid:10037", Language = "pt-BR", UiScale = 1.5f });
-        var options = new System.Text.Json.JsonSerializerOptions
-        {
-            WriteIndented = true,
-            PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
-            UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
-        };
-        foreach (var fixture in new[] { new ClientSettings(), settings, settings with { WindowX = 10, WindowY = -20, MobileRealisticSky = true } })
-        {
-            var expected = System.Text.Json.JsonSerializer.Serialize(fixture, options);
-            var generated = ClientSettingsStore.Serialize(fixture);
-            Assert.True(System.Text.Json.Nodes.JsonNode.DeepEquals(System.Text.Json.Nodes.JsonNode.Parse(generated),
-                System.Text.Json.Nodes.JsonNode.Parse(expected)), "generated JSON changed the existing settings contract");
-        }
-
-        var path = Path.Combine(Path.GetTempPath(), "priston-generated-settings-" + Guid.NewGuid().ToString("N") + ".json");
-        try
-        {
-            foreach (var (json, expected) in new[]
-            {
-                ("{}", new ClientSettings()),
-                ("{\"version\":1,\"shadowUpdateRate\":0,\"musicEnabled\":false,\"windowX\":null}",
-                    new ClientSettings { ShadowUpdateRate = 0, MusicEnabled = false, WindowX = null })
-            })
-            {
-                await File.WriteAllTextAsync(path, json);
-                var store = new ClientSettingsStore(path, NullClientLog.Instance);
-                var loaded = store.Load();
-                await store.CompleteAsync();
-                Assert.True(store.LastError.Length == 0 && loaded == expected.Validate(NullClientLog.Instance),
-                    "generated settings reader lost defaults or explicit values");
-            }
-        }
-        finally
-        {
-            File.Delete(path);
-        }
     }
 
     private static Task ValidationAsync()
@@ -97,11 +47,6 @@ internal static class ClientSettingsTests
         settings = new ClientSettings { WindowWidth = 3440, WindowHeight = 1440, RefreshRate = 165, MaxFps = 237, Monitor = 2 };
         Assert.True(settings.Validate(NullClientLog.Instance) == settings, "valid custom mode or frame limit was lost");
         Assert.True(settings.HasSameDisplay(settings with { MaxFps = 60, UiScale = 1.2f, MusicEnabled = false, SoundEnabled = false }), "non-device settings triggered display reset");
-        Assert.True(new ClientSettings().CameraSceneryCollision, "camera collision should default on");
-        Assert.True((settings with { CameraSceneryCollision = false }).Validate(NullClientLog.Instance).CameraSceneryCollision == false,
-            "camera collision option was not persisted by validation");
-        Assert.True(settings.HasSameDisplay(settings with { CameraSceneryCollision = false }),
-            "camera-only option triggered a display reset");
         Assert.True(!settings.HasSameDisplay(settings with { RefreshRate = 144 }), "refresh change missed display reset");
         return Task.CompletedTask;
     }
@@ -121,88 +66,6 @@ internal static class ClientSettingsTests
         finally
         {
             Directory.Delete(directory, recursive: true);
-        }
-
-        return Task.CompletedTask;
-    }
-
-    private static Task TextureScopedFallbackAsync()
-    {
-        var root = Path.Combine(Path.GetTempPath(), "priston-opening-textures-" + Guid.NewGuid().ToString("N"));
-        var opening = Path.Combine(root, "StartImage", "Opening", "Map");
-        var ricarten = Path.Combine(root, "Field", "Ricarten");
-        var castle = Path.Combine(root, "Field", "castle");
-        try
-        {
-            Directory.CreateDirectory(opening);
-            Directory.CreateDirectory(ricarten);
-            Directory.CreateDirectory(castle);
-            var ricartenTexture = Path.Combine(ricarten, "riy-w017.bmp");
-            var castleTexture = Path.Combine(castle, "riy-w017.bmp");
-            File.WriteAllBytes(ricartenTexture, [1]);
-            File.WriteAllBytes(castleTexture, [2]);
-
-            Assert.True(PristonTextureLoader.ResolvePath(opening, "riy-w017.bmp") == "",
-                "unconfigured opening unexpectedly searched other fields");
-            var found = PristonTextureLoader.ResolvePathWithFallback(opening, "riy-w017.bmp", ricarten);
-            Assert.True(found == ricartenTexture, $"opening did not choose the explicit Ricarten fallback: {found}");
-            Assert.True(found != castleTexture, "opening chose the similarly named castle texture");
-
-            var openingTexture = Path.Combine(opening, "riy-w017.bmp");
-            File.WriteAllBytes(openingTexture, [3]);
-            Assert.True(PristonTextureLoader.ResolvePathWithFallback(opening, "riy-w017.bmp", ricarten) == openingTexture,
-                "fallback overrode an authentic local opening texture");
-
-            var alternate = Path.Combine(ricarten, "eye_roof.tga");
-            File.WriteAllBytes(alternate, [4]);
-            Assert.True(PristonTextureLoader.ResolvePathWithFallback(opening, "eye_roof.BMP", ricarten) == alternate,
-                "fallback lost existing case/extension resolution");
-            Assert.True(PristonTextureLoader.ResolvePathWithFallback(opening, "unknown.bmp", ricarten) == "",
-                "missing assets should remain missing, not silently substitute a different texture");
-            Assert.True(PristonTextureLoader.ResolvePathWithFallback(opening, "mm.bmp", null) == "",
-                "an unrelated opening NPC must not inherit the map fallback");
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-        }
-
-        return Task.CompletedTask;
-    }
-
-    private static Task OpeningNpcTextureFallbackAsync()
-    {
-        var root = Path.Combine(Path.GetTempPath(), "priston-opening-npc-" + Guid.NewGuid().ToString("N"));
-        var opening = Path.Combine(root, "StartImage", "Opening", "npc");
-        var tn006 = Path.Combine(root, "char", "npc", "TN-006");
-        var sod = Path.Combine(root, "Field", "Sod");
-        try
-        {
-            Directory.CreateDirectory(opening);
-            Directory.CreateDirectory(tn006);
-            Directory.CreateDirectory(sod);
-            var original = Path.Combine(tn006, "mm.bmp");
-            File.WriteAllBytes(original, [1]);
-            File.WriteAllBytes(Path.Combine(tn006, "TN-006-b.BMP"), [2]);
-            File.WriteAllBytes(Path.Combine(sod, "mm.bmp"), [3]);
-
-            using var loader = new PristonTextureLoader(null, NullClientLog.Instance);
-            loader.SetFallbackTextureDirectory(opening, "mm.bmp", tn006);
-            Assert.True(loader.ResolveTexturePath(opening, "MM.BMP") == original,
-                "opening NPC E did not resolve its original TN-006 texture by case-insensitive name");
-            Assert.True(loader.ResolveTexturePath(opening, "TN-006-b.BMP") == "",
-                "another opening NPC material incorrectly inherited the mm.bmp fallback");
-            Assert.True(loader.ResolveTexturePath(Path.Combine(root, "StartImage", "Opening", "Map"), "mm.bmp") == "",
-                "the NPC texture fallback leaked into the opening stage");
-
-            var local = Path.Combine(opening, "mm.bmp");
-            File.WriteAllBytes(local, [4]);
-            Assert.True(loader.ResolveTexturePath(opening, "mm.bmp") == local,
-                "an opening-local original texture was overridden by the TN-006 fallback");
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
         }
 
         return Task.CompletedTask;
@@ -272,13 +135,7 @@ internal static class ClientSettingsTests
                 Assert.True(store.QueueSave(latest), "live persistence queue rejected settings");
             }
 
-            latest = latest with
-            {
-                MusicEnabled = false,
-                SoundEnabled = false,
-                MobileResolution = MobileResolution.Medium,
-                MobileRealisticSky = true
-            };
+            latest = latest with { MusicEnabled = false, SoundEnabled = false };
             Assert.True(store.QueueSave(latest), "audio preferences were rejected by the persistence queue");
 
             await store.CompleteAsync();
@@ -335,187 +192,16 @@ internal static class ClientSettingsTests
         }
     }
 
-    private static Task GpuProbeAsync()
-    {
-        using var profiler = new PristonFrameProfiler();
-        profiler.BeginFrame();
-        profiler.Begin(RenderSection.SceneTotal);
-        profiler.End(RenderSection.SceneTotal);
-        profiler.FinishGpuFrame();
-        Assert.True(!profiler.GpuTimersAvailable, "GPU timers enabled without a device");
-        Assert.True(profiler.GpuSampleCount(RenderSection.SceneTotal) == 0, "CPU sample was counted as a GPU result");
-        Assert.True(profiler.GpuSampleSummary(RenderSection.SceneTotal) == "n/a", "missing GPU result was presented as zero");
-        profiler.ResetAverages();
-        Assert.True(profiler.GpuResetMissed == 0 && profiler.GpuResultsMissed == 0, "empty probe has missed results");
-        return Task.CompletedTask;
-    }
-
-    private static Task GpuTargetBoundariesAsync()
-    {
-        foreach (var section in new[] { RenderSection.Sky, RenderSection.Opaque, RenderSection.Masked, RenderSection.Transparent, RenderSection.Glow })
-        {
-            Assert.True(!PristonFrameProfiler.ShouldTimeGpu(section, true), $"mobile issued an ambiguous GPU section: {section}");
-            Assert.True(PristonFrameProfiler.ShouldTimeGpu(section, false), $"desktop lost a GPU section: {section}");
-        }
-        foreach (var section in new[] { RenderSection.SkyTarget, RenderSection.HdrToDisplay })
-        {
-            Assert.True(PristonFrameProfiler.ShouldTimeGpu(section, true), $"mobile target interval missing: {section}");
-            Assert.True(!PristonFrameProfiler.ShouldTimeGpu(section, false), $"desktop enabled a mobile-only interval: {section}");
-        }
-        Assert.True(PristonFrameProfiler.ShouldTimeGpu(RenderSection.SceneTotal, true), "mobile total interval missing");
-        Assert.True(PristonFrameProfiler.ShouldTimeGpu(RenderSection.DisplayTransform, true), "mobile raw display interval missing");
-        Assert.True(!PristonFrameProfiler.ShouldTimeGpu(RenderSection.Update, true), "CPU-only update was timed on GPU");
-        using var profiler = new PristonFrameProfiler();
-        profiler.BeginFrame(true);
-        Assert.True(profiler.UsesTargetBoundaryGpuTiming, "mobile frame did not enable target timing");
-        profiler.Begin(RenderSection.SkyTarget);
-        profiler.End(RenderSection.SkyTarget);
-        Assert.True(profiler.GpuSampleSummary(RenderSection.SkyTarget) == "n/a", "CPU marker reported as GPU time");
-        profiler.BeginFrame();
-        Assert.True(!profiler.UsesTargetBoundaryGpuTiming, "desktop timing mode was not restored");
-        return Task.CompletedTask;
-    }
-
-    private static Task OptionalDepthPrepassAsync()
-    {
-        Assert.True(!PristonRenderer.ShouldUseDepthPrepass(true, true, false, false), "optional pass was not skipped");
-        Assert.True(PristonRenderer.ShouldUseDepthPrepass(true, false, false, false), "default rendering changed");
-        Assert.True(PristonRenderer.ShouldUseDepthPrepass(true, true, true, false), "temporal path lost its prepass");
-        Assert.True(PristonRenderer.ShouldUseDepthPrepass(true, true, false, true), "required depth pass was skipped");
-        Assert.True(!PristonRenderer.ShouldUseDepthPrepass(false, false, true, true), "unsupported prepass was enabled");
-        return Task.CompletedTask;
-    }
-
-    private static Task MobileGraphicsAsync()
-    {
-        var original = new ClientSettings
-        {
-            ServerAddress = "example.invalid",
-            Language = ClientSettings.BrazilianPortugueseLanguage,
-            MusicEnabled = false,
-            SoundEnabled = false,
-            CameraSceneryCollision = false
-        }.WithQuality(GraphicsQuality.Ultra);
-        var mobile = MobileGraphicsPolicy.Apply(original);
-        Assert.True(mobile.MobileResolution == MobileResolution.High && !mobile.MobileRealisticSky
-            && !mobile.RealisticSky && !mobile.ShadowsEnabled, "mobile defaults were not native and light");
-        Assert.True(mobile.AntiAliasing == AntiAliasingMode.Off && mobile.MultiSampleCount == 0
-            && !mobile.DepthPrepass && !mobile.AmbientOcclusion && !mobile.ContactShadows && !mobile.ImageBasedLighting
-            && !mobile.ScreenSpaceReflections && !mobile.VolumetricLight && mobile.Bloom == BloomQuality.Off
-            && !mobile.AutoExposure && !mobile.ColorGrading && mobile.MaxFps == 60 && !mobile.VerticalSync,
-            "desktop effects leaked into the mobile profile");
-        Assert.True(mobile.ServerAddress == original.ServerAddress && mobile.Language == original.Language
-            && mobile.MusicEnabled == original.MusicEnabled && mobile.SoundEnabled == original.SoundEnabled
-            && mobile.CameraSceneryCollision == original.CameraSceneryCollision
-            && mobile.WindowWidth == original.WindowWidth && mobile.WindowHeight == original.WindowHeight,
-            "mobile graphics changed unrelated settings");
-        var medium = MobileGraphicsPolicy.Apply(mobile with { MobileResolution = MobileResolution.Medium, MobileRealisticSky = true });
-        Assert.True(medium.RealisticSky && medium.ShadowsEnabled && medium.MobileRealisticSky, "sky and shadows did not change together");
-        Assert.True(MobileGraphicsPolicy.Apply(medium) == medium, "mobile policy was not idempotent");
-        Assert.True(mobile.HasSameDisplay(medium) && !mobile.HasSameRendering(medium), "mobile rendering changed the display or missed the rendering update");
-        var low = MobileGraphicsPolicy.Apply(medium with { MobileResolution = MobileResolution.Low });
-        Assert.True(!medium.HasSameRendering(low) && medium.HasSameDisplay(low), "scene scale alone did not reach the renderer");
-        Assert.True(MobileGraphicsPolicy.ScalePercent(MobileResolution.High) == 100
-            && MobileGraphicsPolicy.ScalePercent(MobileResolution.Medium) == 75
-            && MobileGraphicsPolicy.ScalePercent(MobileResolution.Low) == 50, "mobile resolution mapping changed");
-        foreach (var resolution in Enum.GetValues<MobileResolution>())
-        {
-            foreach (var sky in new[] { false, true })
-            {
-                var choice = MobileGraphicsPolicy.Apply(mobile with { MobileResolution = resolution, MobileRealisticSky = sky });
-                Assert.True(choice.MobileResolution == resolution && choice.RealisticSky == sky && choice.ShadowsEnabled == sky,
-                    $"mobile combination {resolution}/{sky} did not apply");
-                Assert.True(choice.HasSameDisplay(mobile) && choice.MaxFps == 60, "mobile choice changed display or cap");
-                var presentation = new PresentationSettings();
-                presentation.ApplyRendering(mobile);
-                presentation.ApplyRendering(choice);
-                Assert.True(presentation.Rendering.MobileResolution == resolution && presentation.Rendering.ShadowsEnabled == sky,
-                    "mobile choice did not reach effective rendering");
-            }
-            Assert.True(MobileGraphicsPolicy.NextResolution(MobileGraphicsPolicy.NextResolution(resolution, false), true) == resolution,
-                "mobile resolution cycle did not reverse");
-        }
-        Assert.True(MobileGraphicsPolicy.NextResolution(MobileResolution.Low, false) == MobileResolution.High, "mobile resolution did not wrap");
-        var invalid = mobile with { MobileResolution = (MobileResolution)999 };
-        Assert.True(invalid.Validate(NullClientLog.Instance).MobileResolution == MobileResolution.High
-            && MobileGraphicsPolicy.Apply(invalid).MobileResolution == MobileResolution.High, "invalid mobile resolution did not fall back");
-        return Task.CompletedTask;
-    }
-
-    private static Task SkyTargetFormatAsync()
-    {
-        var compact = Microsoft.Xna.Framework.Graphics.SurfaceFormat.Color;
-        var full = Microsoft.Xna.Framework.Graphics.SurfaceFormat.HalfVector4;
-        Assert.True(PristonSceneTargets.SkyTargetFormat(true, true, false) == compact, "Android classic field sky is not RGBA8");
-        Assert.True(PristonSceneTargets.SkyTargetFormat(true, true, true) == full, "physical sky lost precision");
-        Assert.True(PristonSceneTargets.SkyTargetFormat(true, false, false) == full, "non-field sky lost precision");
-        Assert.True(PristonSceneTargets.SkyTargetFormat(false, true, false) == full, "desktop classic sky lost precision");
-        Assert.True(PristonSceneTargets.SkyTargetFormat(false, true, true) == full, "desktop physical sky lost precision");
-        return Task.CompletedTask;
-    }
-
-    private static Task SceneScaleAsync()
-    {
-        var landscape = new Microsoft.Xna.Framework.Graphics.Viewport(0, 0, 2400, 1080);
-        var portrait = new Microsoft.Xna.Framework.Graphics.Viewport(0, 0, 1080, 2400);
-        var a = PristonSceneTargets.ScaleScene(landscape, 2400, 1080, 50);
-        var b = PristonSceneTargets.ScaleScene(portrait, 1080, 2400, 50);
-        Assert.True(a.Width == 1200 && a.Height == 540 && a.Viewport.Width == 1200 && a.Viewport.Height == 540,
-            "landscape scene did not scale to half resolution");
-        Assert.True(b.Width == 540 && b.Height == 1200 && b.Viewport.Width == 540 && b.Viewport.Height == 1200,
-            "portrait scene did not scale to half resolution");
-        Assert.True(landscape.Width == 2400 && landscape.Height == 1080, "caller viewport was modified");
-        var medium = PristonSceneTargets.ScaleScene(landscape, 2400, 1080, MobileGraphicsPolicy.ScalePercent(MobileResolution.Medium));
-        var mediumPortrait = PristonSceneTargets.ScaleScene(portrait, 1080, 2400, MobileGraphicsPolicy.ScalePercent(MobileResolution.Medium));
-        Assert.True(medium.Width == 1800 && medium.Height == 810 && mediumPortrait.Width == 810 && mediumPortrait.Height == 1800,
-            "75 percent scene dimensions were wrong");
-        var native = PristonSceneTargets.ScaleScene(landscape, 2400, 1080, 100);
-        Assert.True(native.Width == 2400 && native.Height == 1080, "native resolution changed");
-        var sub = new Microsoft.Xna.Framework.Graphics.Viewport(10, 20, 800, 600);
-        var unchanged = PristonSceneTargets.ScaleScene(sub, 2400, 1080, 50);
-        Assert.True(unchanged.Width == 2400 && unchanged.Height == 1080 && unchanged.Viewport.X == 10
-            && unchanged.Viewport.Y == 20 && unchanged.Viewport.Width == 800, "subviewport geometry changed");
-        var tiny = PristonSceneTargets.ScaleScene(new Microsoft.Xna.Framework.Graphics.Viewport(0, 0, 1, 1), 1, 1, 50);
-        Assert.True(tiny.Width == 1 && tiny.Height == 1, "scaled target became empty");
-        return Task.CompletedTask;
-    }
-
     private static Task PacingAsync()
     {
         var pacer = new FramePacer();
         const long frequency = 1_000_000;
         var deadline = pacer.Schedule(frequency, frequency, 100);
-        Assert.True(deadline == 1_000_000, "initial frame added a full interval of waiting");
+        Assert.True(deadline == 1_010_000, "initial frame deadline is wrong");
         Assert.True(pacer.Schedule(deadline + 2_000, frequency, 100) == deadline + 10_000, "work time was added to each frame interval");
-        Assert.True(pacer.Schedule(2_000_000, frequency, 100) == 2_000_000, "a hitch added an unnecessary wait");
-        Assert.True(pacer.Schedule(2_002_000, frequency, 100) == 2_010_000, "a hitch created a catch-up burst");
+        Assert.True(pacer.Schedule(2_000_000, frequency, 100) == 2_010_000, "a hitch created a catch-up burst");
         Assert.True(pacer.Schedule(3_000_000, frequency, 0) == 3_000_000, "unlimited pacing delayed the frame");
-        Assert.True(pacer.Schedule(4_000_000, frequency, 50) == 4_000_000, "changed limit added a stale wait");
-        Assert.True(pacer.Schedule(4_005_000, frequency, 50) == 4_020_000, "changed limit did not establish a new cadence");
-
-        foreach (var limit in new[] { 30, 60, 120 })
-        {
-            var interval = (frequency + limit - 1) / limit;
-            foreach (var work in new[] { interval / 2, interval, interval + 1, interval * 2 })
-            {
-                var slowPacer = new FramePacer();
-                var now = frequency;
-                Assert.True(slowPacer.Schedule(now, frequency, limit) == now, "initial cap waited");
-                for (var frame = 0; frame < 200; frame++)
-                {
-                    var finished = now + work;
-                    var expected = now + Math.Max(interval, work);
-                    now = slowPacer.Schedule(finished, frequency, limit);
-                    Assert.True(now == expected, $"cap {limit}, work {work}: unexpected deadline {now}, expected {expected}");
-                }
-            }
-        }
-
-        // Small sleep overshoots do not accumulate drift on otherwise fast frames.
-        var jitter = new FramePacer();
-        Assert.True(jitter.Schedule(frequency, frequency, 100) == frequency, "initial jitter deadline");
-        Assert.True(jitter.Schedule(frequency + 4_000, frequency, 100) == frequency + 10_000, "fast frame missed its deadline");
-        Assert.True(jitter.Schedule(frequency + 15_000, frequency, 100) == frequency + 20_000, "sleep overshoot accumulated drift");
+        Assert.True(pacer.Schedule(4_000_000, frequency, 50) == 4_020_000, "changed limit retained the previous deadline");
         var settings = new ClientSettings { MaxFps = 60, BackgroundMaxFps = 120 };
         Assert.True(settings.FrameLimit(false) == 60 && settings.FrameLimit(true) == 60, "background increased the foreground ceiling");
         settings = settings with { MaxFps = 0, BackgroundMaxFps = 30 };

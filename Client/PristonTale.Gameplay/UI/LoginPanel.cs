@@ -1,4 +1,3 @@
-#nullable enable
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
@@ -41,6 +40,8 @@ public sealed class LoginPanel
     public TextInputField Password { get; } = new() { MaxLength = 20, Masked = true };
     public string Status { get; set; } = string.Empty;
     public bool InputEnabled { get; set; } = true;
+    public bool TextFieldPressed { get; private set; }
+    public bool TextFieldFocused => _focus != FocusTarget.Login;
 
     // typed: the characters the window typed since the last frame (TypedText), for the focused field.
     public LoginIntent Update(in KeyboardState keyboard, in KeyboardState previousKeyboard, ReadOnlySpan<char> typed, double dtSeconds, Viewport viewport)
@@ -52,6 +53,7 @@ public sealed class LoginPanel
         Viewport viewport)
     {
         var intent = LoginIntent.None;
+        TextFieldPressed = false;
         if (InputEnabled)
         {
             var layout = LoginLayout.Create(viewport.Width, viewport.Height);
@@ -68,10 +70,12 @@ public sealed class LoginPanel
                 if (layout.Account.Contains(cursor))
                 {
                     SetFocus(FocusTarget.Account);
+                    TextFieldPressed = true;
                 }
                 else if (layout.Password.Contains(cursor))
                 {
                     SetFocus(FocusTarget.Password);
+                    TextFieldPressed = true;
                 }
                 else if (layout.Login.Contains(cursor))
                 {
@@ -93,15 +97,11 @@ public sealed class LoginPanel
         return intent;
     }
 
-    // ETERVALE_ANDROID_V5: null em desktop/H700; Android liga SDL_StartTextInput.
-    public static Action<bool>? AndroidKeyboardRequested { get; set; }
-
     private void SetFocus(FocusTarget focus)
     {
         _focus = focus;
         Account.Focused = focus == FocusTarget.Account;
         Password.Focused = focus == FocusTarget.Password;
-        AndroidKeyboardRequested?.Invoke(focus == FocusTarget.Account || focus == FocusTarget.Password);
     }
 
     public void Draw(Viewport viewport)
@@ -109,14 +109,7 @@ public sealed class LoginPanel
         var layout = LoginLayout.Create(viewport.Width, viewport.Height);
         var tint = InputEnabled ? Color.White : new Color(155, 155, 155);
         _canvas.Begin(layout.Scale);
-        if (layout.Compact)
-        {
-            _canvas.Frame(layout.Panel, "Inset", 12);
-        }
-        else
-        {
-            _canvas.Image("LoginPanel", layout.Panel);
-        }
+        _canvas.Image("LoginPanel", layout.Panel);
         _canvas.Text("ETERVALE", layout.Title, pixels: 30f, centered: true);
         _canvas.Text(ClientText.Get("Login.Subtitle"), layout.Subtitle, HudCanvas.Muted, 17f, centered: true);
         DrawField(ClientText.Get("Login.Account"), Account, layout.Account, tint);

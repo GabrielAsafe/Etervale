@@ -71,7 +71,6 @@ public sealed partial class GameplayHud
 
     private void SetUpParty()
     {
-        Mobile.SocialHit = CapturesSocialTouch;
         _sprites.Request(HudPartyArt.All);
         _partyWindow.Commanded = (command, member) => Parties?.CommandPartyAsync(command, member);
         _partyWindow.Whispered = _chat.Window.WhisperTo;
@@ -115,16 +114,6 @@ public sealed partial class GameplayHud
 
         return _partyWindow.Click(layout, pointer, Party, SelfId, _clock.Elapsed.TotalSeconds);
     }
-
-    private bool CapturesSocialTouch(HudLayout layout, Point pointer) =>
-        CapturesHelp(pointer)
-        || _helpPet.Captures(pointer)
-        || _partyRequest.Captures(pointer)
-        || _tradeRequest.Captures(pointer)
-        || _clanRequest.Captures(pointer)
-        || ShowsPlayerButtons
-            && HudPlayerButtons.At(
-                HudCombat.TargetFrame(layout), pointer, ClanButton) is not null;
 
     private bool CapturesParty(HudLayout layout, Point pointer) =>
         _partyRequest.Captures(pointer) || _partyWindow.Contains(layout, pointer)

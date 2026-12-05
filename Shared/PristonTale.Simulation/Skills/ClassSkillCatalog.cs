@@ -68,7 +68,8 @@ public static class ClassSkillCatalog
             skills.Add(ToSkill(entry));
             if (entry.Kind is not null)
             {
-                var rule = SkillJson.Defaults.Deserialize(element, SkillRuntimeJsonContext.Default.SkillRule);
+                var rule = SkillJson.Defaults.Deserialize(element, SkillRuntimeJsonContext.Default.SkillRule)
+                    ?? throw new InvalidDataException("A class skill rule is empty.");
                 SkillRuleCatalog.Validate(rule);
                 SkillRuleCatalog.ShareForceOrbs(rule, entry.Tier);
                 parsedRules.Add(rule);

@@ -4,9 +4,6 @@ Particle and skill-effect runtime of the client: `Client/PristonTale.Effects/` (
 the effect data under `<assetRoot>/Effect/Vfx/`, the converter `tools/PristonTale.VfxImport` (`ptvfx`) that
 writes that data, and the gameplay glue in `Client/PristonTale.Gameplay/Effects/` that turns skill events into effects.
 
-The runtime reads VFX definitions through a source-generated JSON contract. Missing nested members inherit their
-typed defaults; explicit values, required names, enum names, comments and trailing commas keep the authored contract.
-
 ## Read this when
 
 - Adding or tuning the visual effect of a skill (cast, projectile, impact, aura, weapon band).
@@ -95,6 +92,10 @@ The renderer draws alpha layers first (instances back to front), then the darken
 Effect models draw before the quads with their own blend.
 
 ## Effect (`VfxDefinition`)
+
+`ParseFile` uses `VfxRuntimeJsonContext` with generated metadata and the authored defaults helper described in
+[skills.md](skills.md). Omitted members inherit their record defaults; explicit values and the required name still
+reach validation. `VfxDefinition.Json` is the open-ended serializer for desktop authoring tools.
 
 | JSON | Type | Default | Meaning |
 |---|---|---|---|
@@ -250,7 +251,8 @@ apart from the skill looks (`PristonRenderer.SetActorCorpse`: a fade multiplying
 Some families keep a look while present (`MonsterLooks`, applied when the presentation first sees the monster): the
 Illusion Knight (alpha -180 of 255) and Mr. Ghost (-80) are translucent, a wild Wolverine is yellow (100 red and green
 light of 256), the Guardian Saint golden (80, 80, 20), the Furies of level 118 yellow (100, 100, 0), 119 red (100, 0, 0)
-and 120 blue (0, 0, 100) and translucent (-80); a wild boss glows red-violet (130, 50, 70) over its family's light.
+and 120 blue (0, 0, 100) and translucent (-80); a wild boss glows red-violet (130, 50, 70) instead of its family's light,
+and any boss's light pulses from full to none and back over 64 ticks (`MonsterLooks.Pulse`).
 Status tints add to that light and a corpse's fade multiplies that opacity (`IMonsterScene.SetEntityBody`). A Fury
 looks out of both eyes (`vfx.monster.fury.body`: `FuryEye` on `Bip EyeT01` and `Bip EyeT02`). When a Babel's blow
 splashes over several players (`MonsterPresentation.ObserveBlow`), the bolt reaching its target (at 500 a second)
@@ -504,7 +506,8 @@ more red and blue light for 16 ticks of every 32 left (`ActorLookBook`).
 The premium costume armours and robes show a wing at the wearer's back (`CostumeWings`, `Effect/Vfx/Costumes`):
 Cygnus CA166-169 / CA266-269 `vfx.costume.wing.blue`, Aquila CA185-188 / CA285-288 `vfx.costume.wing.white`, Corvus
 CA189-192 / CA289-292 `vfx.costume.wing.red`. The wing model hangs 2.42 below the wearer's origin plus its own height,
-turns with the wearer and is hidden in a village and on the dead. Costume bodies keep the class body.
+turns with the wearer and is hidden in a village and on the dead. They show while the costume is worn in the costume
+slot, and keep the armour's body.
 
 ### Basic shots
 
@@ -579,7 +582,7 @@ light and trail effects on its holder's weapon while it lasts, beside any class-
 - Weapon bands use a fixed blade length per effect, not the equipped weapon's length.
 - Afterimages and the enlarged weapon are extra actors; translucent actors draw in the transparent queue without depth
   writes or motion vectors and cast no shadow.
-- Costume bodies (CA) keep the class body; only their wings are drawn.
+- The winged premium costumes keep the armour's body; only their wings are drawn.
 - `Color`/`AddColor` blends draw additively with squared colour; `Shadow`/`InvShadow` darken in the HDR scene.
 
 ## Pitfalls

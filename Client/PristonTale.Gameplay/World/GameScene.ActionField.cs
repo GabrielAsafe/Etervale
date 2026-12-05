@@ -69,10 +69,10 @@ public sealed partial class GameScene
             if (_sideView)
             {
                 _sideView = false;
-                _camera.SnapFollow(_playerBody.Position, CameraCollisionQuery);
+                _camera.SnapFollow(_playerBody.Position, _fieldCollision);
             }
 
-            _camera.Update(gameTime, _graphicsDevice, _playerBody.Position, _playerForward, CameraCollisionQuery, PointerCaptured, CameraInputEnabled,
+            _camera.Update(gameTime, _graphicsDevice, _playerBody.Position, _playerForward, _fieldCollision, PointerCaptured, CameraInputEnabled,
                 keysEnabled: !KeyboardCaptured);
             return;
         }

@@ -9,6 +9,14 @@ namespace Microsoft.Xna.Framework.Input;
 
 public static partial class Mouse
 {
+    private static MouseState? _primaryTouchPointer;
+
+    /// <summary>Sets the primary window's touch pointer for the current game-thread update, or restores mouse input.</summary>
+    public static void SetPrimaryTouchPointer(MouseState? state)
+    {
+        _primaryTouchPointer = state;
+    }
+
     private static IntPtr PlatformGetWindowHandle()
     {
         // TODO: Multiple window support.
@@ -21,16 +29,10 @@ public static partial class Mouse
         // TODO: Multiple window support.
     }
 
-    // Android gameplay sets a snapshot on the game thread; desktop never sets this.
-    /// <summary>Estado do rato virtual fornecido pelos controlos mobile do Etervale.</summary>
-    public static MouseState? EtervaleOverride { get; set; }
-    /// <summary>Indica se o Etervale está a executar no Android.</summary>
-    public static bool EtervaleAndroid { get; set; }
-
     private static unsafe MouseState PlatformGetState(GameWindow window)
     {
-        // Mouse events keep this updated for each window.
-        return EtervaleOverride ?? window.MouseState;
+        // Native mouse events still supply the state when a touch pointer is not active.
+        return window == PrimaryWindow && _primaryTouchPointer.HasValue ? _primaryTouchPointer.Value : window.MouseState;
     }
 
     private static unsafe void PlatformSetPosition(int x, int y)

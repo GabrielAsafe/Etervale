@@ -1,6 +1,6 @@
-#nullable enable
 using System;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Diagnostics;
 using PristonTale.Display;
@@ -12,6 +12,8 @@ using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
 using PristonTale.Gameplay.Screens;
 using PristonTale.Gameplay.Screens.Framework;
+using PristonTale.Gameplay.UI.Input;
+using PristonTale.Gameplay.UI.Widgets;
 using PristonTale.Assets;
 using PristonTale.Protocol.Transport;
 
@@ -20,39 +22,39 @@ namespace PristonTale;
 public class Game1 : Game
 {
     private readonly GraphicsDeviceManager _graphics;
-    private GameClient? _client;
-    private GameClient Client => _client ?? throw new InvalidOperationException("Game content is not loaded.");
+    private GameClient _client;
 
     private KeyboardState _lastKeyboardState;
     private readonly FrameTiming _timing = new();
-    private long _lastMobilePerfLog;
-    private bool _mobileFirstEndDraw;
-    private readonly PresentationSettings _presentation = new();
+    private readonly PresentationSettings _presentation;
     private readonly ClientSettingsStore _settingsStore;
-    private PresentationController? _presentationController;
-    private PresentationController Presentation => _presentationController ?? throw new InvalidOperationException("Presentation is not initialized.");
-    private Task? _shutdown;
+    private readonly string _assetRoot;
+    private readonly string _serverAddressOverride;
+    private PresentationController _presentationController;
+    private Task _shutdown;
+    private readonly CancellationToken _shutdownRequested;
+    private readonly IClientPlatformInput _platformInput;
+    private readonly string _mobileSkillsPath;
 
-    private readonly string? _serverAddressOverride;
-
-    public Game1(string? settingsPath = null, string? serverAddressOverride = null)
+    public Game1(string settingsPath = null, string assetRoot = null, bool surfaceOwnedDisplay = false, CancellationToken shutdownRequested = default,
+        IClientPlatformInput platformInput = null, string serverAddressOverride = null)
     {
+        _platformInput = platformInput;
+        _shutdownRequested = shutdownRequested;
+        _assetRoot = assetRoot;
         _serverAddressOverride = serverAddressOverride;
-        Mouse.EtervaleAndroid = OperatingSystem.IsAndroid();
-        Microsoft.Xna.Framework.Graphics.GraphicsDevice.EtervaleAndroidDeferredFinalizers = OperatingSystem.IsAndroid();
-        _settingsStore = new ClientSettingsStore(settingsPath ?? ClientSettingsStore.DefaultPath, ConsoleClientLog.Instance);
-        _presentation.Requested = _settingsStore.Load();
-        if (OperatingSystem.IsAndroid())
-        {
-            _presentation.Requested = MobileGraphicsPolicy.Apply(_presentation.Requested);
-        }
-        MobileDiagnosticTrace.Mark("game_settings_loaded");
+        var path = Path.GetFullPath(settingsPath ?? ClientSettingsStore.DefaultPath);
+        _settingsStore = new ClientSettingsStore(path, ConsoleClientLog.Instance);
+        _mobileSkillsPath = Path.Combine(Path.GetDirectoryName(path)!, "mobile-skill-shortcuts.json");
+        _presentation = new PresentationSettings { SurfaceOwnedDisplay = surfaceOwnedDisplay, Requested = _settingsStore.Load() };
+        // Native SDL supplies the initial window size. The host, not the saved desktop mode, owns the mobile surface.
+        var bounds = surfaceOwnedDisplay ? Window.ClientBounds : default;
         _graphics = new GraphicsDeviceManager(this)
         {
-            PreferredBackBufferWidth = _presentation.Requested.WindowWidth,
-            PreferredBackBufferHeight = _presentation.Requested.WindowHeight,
+            PreferredBackBufferWidth = surfaceOwnedDisplay && bounds.Width > 0 ? bounds.Width : _presentation.Requested.WindowWidth,
+            PreferredBackBufferHeight = surfaceOwnedDisplay && bounds.Height > 0 ? bounds.Height : _presentation.Requested.WindowHeight,
             GraphicsProfile = GraphicsProfile.HiDef,
-            HardwareModeSwitch = !OperatingSystem.IsAndroid(),
+            HardwareModeSwitch = !surfaceOwnedDisplay,
             SynchronizeWithVerticalRetrace = _presentation.VerticalSync,
             // The scene renders into the renderer's multisampled HDR target; the back buffer receives the display
             // transform and the UI only.
@@ -62,29 +64,20 @@ public class Game1 : Game
         IsFixedTimeStep = false;
         InactiveSleepTime = TimeSpan.Zero;
         TargetElapsedTime = TimeSpan.FromSeconds(1d / FrameTiming.TargetHz);
-        Window.AllowUserResizing = !OperatingSystem.IsAndroid();
+        Window.AllowUserResizing = true;
         Window.Title = "Etervale";
         Content.RootDirectory = "Content";
-        IsMouseVisible = !OperatingSystem.IsAndroid();
+        IsMouseVisible = true;
     }
 
     protected override void LoadContent()
     {
-        MobileDiagnosticTrace.Mark("game_load_content_begin");
         _presentationController = new PresentationController(_presentation, _settingsStore, _graphics, Window);
-        MobileDiagnosticTrace.Mark("presentation_configured");
-        _client = new GameClient(GraphicsDevice, Content, ResolveAssetRoot(), ResolveServerAddress(_serverAddressOverride ?? _presentation.Requested.ServerAddress), _presentation);
-        Client.LoadContent();
-#if DEBUG
-        if (PristonTale.Gameplay.Screens.Framework.AndroidRegressionSession.Active)
-        {
-            Client.DiagnosticsShown = true;
-        }
-#endif
-        MobileDiagnosticTrace.Mark("game_load_content_finished");
-        // SDL/desktop cursor scaling can blur the original 32x32 TGA; the client draws it with PointClamp.
-        IsMouseVisible = !OperatingSystem.IsAndroid() && !Client.HasGameCursor;
-        Window.TextInput += (_, args) => Client.TypeCharacter(args.Character);
+        _client = new GameClient(GraphicsDevice, Content, _assetRoot ?? ResolveAssetRoot(), ResolveServerAddress(_serverAddressOverride ?? _presentation.Requested.ServerAddress),
+            _presentation, _platformInput,
+            _platformInput is null ? null : new MobileSkillShortcutStore(_mobileSkillsPath, ConsoleClientLog.Instance));
+        _client.LoadContent();
+        Window.TextInput += (_, args) => _client.TypeCharacter(args.Character);
         ConsoleClientLog.Instance.Info($"[Presentation] GPU={GraphicsDevice.Adapter.DeviceName}; variable timestep; VSync={_presentation.VerticalSync}; maxFps={_presentation.Requested.MaxFps} (0=unlimited).");
     }
 
@@ -112,6 +105,16 @@ public class Game1 : Game
     {
         var started = Stopwatch.GetTimestamp();
         var allocated = GC.GetAllocatedBytesForCurrentThread();
+        if (_shutdownRequested.IsCancellationRequested)
+        {
+            SuppressDraw();
+            if (_shutdown is null)
+            {
+                Exit();
+                return;
+            }
+        }
+
         if (_shutdown is not null)
         {
             if (_shutdown.IsCompleted)
@@ -125,6 +128,12 @@ public class Game1 : Game
             return;
         }
 
+        if (_platformInput is not null)
+        {
+            var parameters = GraphicsDevice.PresentationParameters;
+            _platformInput.Advance(IsActive, parameters.BackBufferWidth, parameters.BackBufferHeight);
+        }
+
         var keyboard = Keyboard.GetState();
         var escapePressed = keyboard.IsKeyDown(Keys.Escape) && !_lastKeyboardState.IsKeyDown(Keys.Escape);
         if (_presentation.AwaitingConfirmation)
@@ -133,17 +142,17 @@ public class Game1 : Game
             _presentation.ConfirmRequested |= keyboard.IsKeyDown(Keys.Enter) && !_lastKeyboardState.IsKeyDown(Keys.Enter);
             escapePressed = false;
         }
-        if ((!OperatingSystem.IsAndroid() && GamePad.GetState(PlayerIndex.One).Buttons.Back == ButtonState.Pressed) || escapePressed && !Client.HandleEscape() || Client.ExitRequested)
+        if (GamePad.GetState(PlayerIndex.One).Buttons.Back == ButtonState.Pressed || escapePressed && !_client.HandleEscape() || _client.ExitRequested)
         {
             Exit();
         }
 
         if (keyboard.IsKeyDown(Keys.F9) && !_lastKeyboardState.IsKeyDown(Keys.F9))
         {
-            Client.ToggleDiagnostics();
+            _client.DiagnosticsShown = !_client.DiagnosticsShown;
         }
 
-        Client.Update(gameTime, IsActive);
+        _client.Update(gameTime, IsActive);
         UpdateDiagnostics();
         _lastKeyboardState = keyboard;
         base.Update(gameTime);
@@ -154,56 +163,63 @@ public class Game1 : Game
     // title stays the game's name. Sampled only while shown.
     private void UpdateDiagnostics()
     {
-        if (!Client.DiagnosticsShown || !_timing.TrySample(Stopwatch.GetTimestamp(), out var sample, OperatingSystem.IsAndroid() ? 30 : int.MaxValue))
+        var settings = _presentation.Requested;
+        var sink = _platformInput as IClientPerformanceSink;
+        var capture = settings.PerformanceTelemetry && sink is not null;
+#if DEBUG
+        capture |= AndroidBenchmarkSession.Active && sink is not null;
+#endif
+        if ((!_client.DiagnosticsShown && !capture) || !_timing.TrySample(Stopwatch.GetTimestamp(), out var sample))
         {
+            return;
+        }
+
+        if (capture)
+        {
+            var parameters = GraphicsDevice.PresentationParameters;
+            var rendering = _presentation.Rendering;
+            sink.Publish(new ClientPerformanceSample(sample, _client.RenderMetrics, parameters.BackBufferWidth,
+                parameters.BackBufferHeight, rendering.SceneScalePercent, settings.FrameLimit(IsActive), settings.VerticalSync,
+                settings.Quality, rendering.AntiAliasing, rendering.ShadowsEnabled, rendering.RealisticSky,
+                GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2)));
+        }
+        if (!_client.DiagnosticsShown)
+        {
+            if (capture)
+            {
+                _client.Diagnostics = FormattableString.Invariant($"FPS {sample.FramesPerSecond:F0} | frame p95 {sample.FrameP95Ms:F1} ms")
+                    + FormattableString.Invariant($"\nwork {sample.WorkP95Ms:F1} ms | present {sample.PresentP95Ms:F1} ms");
+            }
             return;
         }
 
         var limit = _presentation.Requested.FrameLimit(IsActive);
         var ceiling = limit == 0 ? "unlimited" : limit.ToString();
-        Client.Diagnostics = $"FPS {sample.FramesPerSecond:F0} (cap {ceiling}, VSync {(_presentation.VerticalSync ? "on" : "off")})"
+        _client.Diagnostics = $"FPS {sample.FramesPerSecond:F0} (cap {ceiling}, VSync {(_presentation.VerticalSync ? "on" : "off")})"
             + $"\nframe p95/p99 {sample.FrameP95Ms:F1}/{sample.FrameP99Ms:F1} ms, work {sample.WorkP95Ms:F1} ms, present {sample.PresentP95Ms:F1} ms,"
             + $" pacing {sample.PacingP95Ms:F1} ms, {sample.AllocatedBytesPerFrame / 1024:F1} KB/frame"
-            + $"\n{GraphicsDevice.Viewport.Width}x{GraphicsDevice.Viewport.Height} | {Client.StatusText.Replace(" | ", "\n")}";
-        // Keep the existing overlay and make captures reproducible through adb logcat.
-        // This runs only while diagnostics are visible and never writes a file per frame.
-        if (OperatingSystem.IsAndroid() && Stopwatch.GetElapsedTime(_lastMobilePerfLog).TotalSeconds >= 3)
-        {
-            _lastMobilePerfLog = Stopwatch.GetTimestamp();
-            var settings = _presentation.Rendering;
-            MobileDiagnosticTrace.WritePerformance(Client.Diagnostics.Replace("\n", " | ")
-                + $" | quality={settings.Quality} AA={settings.AntiAliasing} MSAA={settings.MultiSampleCount}"
-                + $" | realisticSky={settings.RealisticSky} IBL={settings.ImageBasedLighting}"
-                + $" | AO={settings.AmbientOcclusion} contact={settings.ContactShadows} exposure={settings.AutoExposure}"
-                + $" | bloom={settings.Bloom} grading={settings.ColorGrading} SSR={settings.ScreenSpaceReflections}"
-                + $" | volumetric={settings.VolumetricLight} localLightLimit={settings.LocalLightLimit}"
-                + FormattableString.Invariant($" | allocBytes/frame update={sample.UpdateBytesPerFrame:F1} draw={sample.DrawBytesPerFrame:F1} present={sample.PresentBytesPerFrame:F1}")
-                + $" | gcCollectionsTotal gen0={GC.CollectionCount(0)} gen1={GC.CollectionCount(1)} gen2={GC.CollectionCount(2)}"
-                + $" | finalizersQueued={GraphicsDevice.EtervaleNativeFinalizersQueued}"
-                + $" finalizersDrained={GraphicsDevice.EtervaleNativeFinalizersDrained}"
-                + $" finalizersRejected={GraphicsDevice.EtervaleNativeFinalizersRejected}");
-        }
+            + $"\n{GraphicsDevice.Viewport.Width}x{GraphicsDevice.Viewport.Height} | {_client.StatusText.Replace(" | ", "\n")}";
     }
 
     protected override void Draw(GameTime gameTime)
     {
         var started = Stopwatch.GetTimestamp();
         var allocated = GC.GetAllocatedBytesForCurrentThread();
-        Client.Draw();
+        _client.Draw();
         base.Draw(gameTime);
         _timing.RecordDraw(started, Stopwatch.GetTimestamp(), GC.GetAllocatedBytesForCurrentThread() - allocated);
     }
 
     protected override void OnExiting(object sender, ExitingEventArgs args)
     {
-        if (_client is { } client && _presentationController is { } presentation)
+        if (_client is not null)
         {
             if (_shutdown is null)
             {
-                presentation.CaptureWindowPlacement();
+                _presentationController.CaptureWindowPlacement();
             }
 
-            _shutdown ??= Task.WhenAll(client.BeginShutdown(), presentation.CompleteAsync());
+            _shutdown ??= Task.WhenAll(_client.BeginShutdown(), _presentationController.CompleteAsync());
             args.Cancel = !_shutdown.IsCompleted;
         }
 
@@ -216,27 +232,39 @@ public class Game1 : Game
         var allocated = GC.GetAllocatedBytesForCurrentThread();
         base.EndDraw();
         _timing.RecordPresentation(Stopwatch.GetTimestamp() - started, GC.GetAllocatedBytesForCurrentThread() - allocated);
-        if (OperatingSystem.IsAndroid() && !_mobileFirstEndDraw)
-        {
-            _mobileFirstEndDraw = true;
-            MobileDiagnosticTrace.Mark("first_end_draw_returned");
-        }
         if (_shutdown is null)
         {
-            Presentation.CaptureWindowSize(GraphicsDevice.Viewport.Width, GraphicsDevice.Viewport.Height);
-#if DEBUG
-            PristonTale.Display.AndroidRegressionScenario.Tick(_presentation);
-#endif
-            Presentation.UpdateBoundary();
+            _presentationController.CaptureWindowSize(GraphicsDevice.Viewport.Width, GraphicsDevice.Viewport.Height);
+            _presentationController.UpdateBoundary();
         }
 
-        _timing.RecordPacing(Presentation.Pace(IsActive));
+        _timing.RecordPacing(_presentationController.Pace(IsActive));
+    }
+
+    // The host's worker also owns cleanup when a graphics failure interrupts Run before normal UnloadContent.
+    public void RunHosted()
+    {
+        try
+        {
+            Run();
+        }
+        finally
+        {
+            if (_client is not null)
+            {
+                _shutdown ??= Task.WhenAll(_client.BeginShutdown(), _presentationController.CompleteAsync());
+                UnloadContent();
+            }
+
+            // Outside the game loop and the Android UI thread: finish the pending session work before releasing SDL.
+            _shutdown?.GetAwaiter().GetResult();
+        }
     }
 
     protected override void UnloadContent()
     {
-        IsMouseVisible = !OperatingSystem.IsAndroid();
         _client?.Dispose();
+        _client = null;
         base.UnloadContent();
     }
 }

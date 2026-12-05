@@ -9,6 +9,7 @@ internal static class ModelTextTests
 {
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("model asset paths accept either directory separator", AssetPathSeparators);
         yield return ("a model descriptor reads its files with its directory, levels of detail, motions with their states, events, "
             + "loops, keys, weapons, classes, places and skills, talk motions, and shares the idle and talk chances over 100 slots", DescriptorAsync);
         yield return ("a model-info file compiled from a descriptor reads back the same, its frames protected and its model "
@@ -96,9 +97,18 @@ internal static class ModelTextTests
         var bytes = PristonInxWriter.Write(text, compiled);
         File.WriteAllBytes(compiled, bytes);
         var info = new PristonInxReader().Read(compiled);
-        Assert.True(bytes.Length == 95268 && info.Path == compiled && info.ModelKeywordsValid && info.MotionFramesWereProtected
+        Assert.True(bytes.Length == PristonFormatConstants.ModelInfoSize && info.Path == compiled && info.ModelKeywordsValid && info.MotionFramesWereProtected
             && !info.MotionKeywordsFromOtherPath && info.LinkFile == @"char\npc\Myth\M1bip.in", "the compiled file's keywords or link differ");
         Same(text, info, "compiled");
+
+        // Compiled under an assets root of another name, the file keeps its keywords once in the game's assets.
+        var other = Path.Combine(Path.GetDirectoryName(root)!, "pt");
+        var elsewhere = Write(other, @"char/npc/Myth/Myth.ini", Motions + "\n*파일연결\tM1bip.in\n");
+        var built = PristonInxWriter.Compile(elsewhere, other);
+        File.Copy(built, compiled, overwrite: true);
+        var moved = new PristonInxReader().Read(compiled);
+        Assert.True(moved.ModelKeywordsValid && moved.ModelFile == @"char\npc\Myth\Myth.ASE", "a file compiled under another root lost its keywords");
+        Same(text, moved, "compiled elsewhere");
     });
 
     private static Task ResolveAsync() => InAssets(root =>
@@ -122,8 +132,8 @@ internal static class ModelTextTests
         Assert.True(PristonModelPaths.Mesh(root, @"char\npc\Myth\Myth.glb").EndsWith("Myth.glb", StringComparison.Ordinal)
             && PristonModelPaths.Mesh(root, @"char\npc\Myth\Other.smd").EndsWith("Other.smd", StringComparison.Ordinal),
             "an explicit format was not kept");
-        Assert.True(PristonInxReader.WithExtension(@"char\a.b\c", ".inx") == @"char\a.b\c.inx"
-            && PristonInxReader.WithExtension("char/x/M1bip.in", ".inx") == "char/x/M1bip.inx", "an extension is not the last name's");
+        Assert.True(PristonModelPaths.WithExtension(@"char\a.b\c", ".inx") == @"char\a.b\c.inx"
+            && PristonModelPaths.WithExtension("char/x/M1bip.in", ".inx") == "char/x/M1bip.inx", "an extension is not the last name's");
     });
 
     // Edited after their model-info file was compiled: a folder renamed, motions added.
@@ -145,7 +155,7 @@ internal static class ModelTextTests
             foreach (var descriptor in Directory.EnumerateFiles(Path.Combine(root, "char"), "*.*", SearchOption.AllDirectories)
                          .Where(PristonModelText.IsDescriptor).Order(StringComparer.Ordinal))
             {
-                var compiled = PristonInxReader.CompiledPath(descriptor);
+                var compiled = PristonModelPaths.CompiledPath(descriptor);
                 var name = Path.GetRelativePath(root, descriptor).Replace('/', '\\');
                 if (!File.Exists(AssetFiles.Resolve(compiled)) || Revised.Contains(name, StringComparer.OrdinalIgnoreCase)
                     || Path.GetFileName(descriptor).Equals("desktop.ini", StringComparison.OrdinalIgnoreCase))
@@ -158,7 +168,7 @@ internal static class ModelTextTests
                 {
                     var text = PristonModelText.Read(descriptor);
                     Same(text, reader.Read(compiled), name);
-                    var copy = AssetFiles.Combine(copies, PristonInxReader.CompiledPath(name));
+                    var copy = AssetFiles.Combine(copies, PristonModelPaths.CompiledPath(name));
                     Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
                     File.WriteAllBytes(copy, PristonInxWriter.Write(text, copy));
                     Same(text, reader.Read(copy), name + " compiled");
@@ -174,9 +184,23 @@ internal static class ModelTextTests
         });
     }
 
+    private static bool SameAssetPath(string a, string b) =>
+        string.Equals(a.Replace('\\', '/'), b.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase);
+
+    private static Task AssetPathSeparators()
+    {
+        Assert.True(SameAssetPath(@"char\npc\Model.ASE", "char/npc/model.ASE"),
+            "equivalent asset paths differ");
+        Assert.True(!SameAssetPath(@"char\npc\Model.ASE", "char/npc/Other.ASE"),
+            "different asset names compare equal");
+        Assert.True(!SameAssetPath(@"char\npc\Model.ASE", "char/monster/Model.ASE"),
+            "different asset directories compare equal");
+        return Task.CompletedTask;
+    }
+
     private static void Same(PristonModelInfo text, PristonModelInfo compiled, string name)
     {
-        static bool Path(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        static bool Path(string a, string b) => SameAssetPath(a, b);
         static bool Group(PristonModelGroup a, PristonModelGroup b) => a.ModelNameCount == b.ModelNameCount && a.ModelNames.SequenceEqual(b.ModelNames);
         Check(Path(text.ModelFile, compiled.ModelFile) && Path(text.MotionFile, compiled.MotionFile) && Path(text.SubModelFile, compiled.SubModelFile)
             && Path(text.LinkFile, compiled.LinkFile) && Path(text.TalkLinkFile, compiled.TalkLinkFile) && Path(text.TalkMotionFile, compiled.TalkMotionFile),

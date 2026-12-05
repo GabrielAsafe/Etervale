@@ -11,8 +11,7 @@ internal sealed class RenderQueueBuilder
 
     // A visible batch that draws into shadow maps on its own (not through a static aggregate).
     public static bool CastsShadow(RenderBatch batch) =>
-        !batch.SuppressShadow
-        && !batch.ShadowCoveredByAggregate
+        !batch.ShadowCoveredByAggregate
         && batch.Shade is null or { Shadowed: true }
         && (batch.Material.CastsShadow || batch.ForceCastsShadow);
 
@@ -34,29 +33,21 @@ internal sealed class RenderQueueBuilder
                 continue;
             }
 
-            var visible = _frustum.Intersects(batch.Bounds);
-            var shadowCaster = includeShadowCasters && CastsShadow(batch);
-            if (!visible)
-            {
-                culled++;
-                if (!shadowCaster)
-                {
-                    continue;
-                }
-            }
-
             var sortKey = batch.Material.SortKey;
             var sortDepth = SortDepth(frame.CameraPosition, batch.Bounds);
-            if (shadowCaster)
+            if (includeShadowCasters && CastsShadow(batch))
             {
                 _queue.AddShadowCaster(batch, sortKey, sortDepth);
             }
 
-            if (visible)
+            if (!_frustum.Intersects(batch.Bounds))
             {
-                var pass = RenderPass(batch);
-                _queue.Add(batch, pass, sortKey, sortDepth);
+                culled++;
+                continue;
             }
+
+            var pass = RenderPass(batch);
+            _queue.Add(batch, pass, sortKey, sortDepth);
         }
 
         if (includeShadowCasters)
@@ -64,7 +55,7 @@ internal sealed class RenderQueueBuilder
             for (var i = 0; i < shadowBatches.Count; i++)
             {
                 var batch = shadowBatches[i];
-                if (batch.SuppressShadow || batch.Shade is { Shadowed: false })
+                if (batch.Shade is { Shadowed: false })
                 {
                     continue;
                 }

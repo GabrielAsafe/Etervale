@@ -15,6 +15,13 @@ public static class PristonFormatConstants
     public const int CharacterMotionBase = 10;
     public const int MotionItemCapacity = 52;
     public const int MotionSkillCapacity = 8;
+    public const int MotionEventCount = 4;
+    // The model-info layout with short item codes (PristonInxReader, PristonInxWriter).
+    public const int ModelInfoSize = 95268;
+    public const int MotionInfoSize = 172;
+    public const int ModelNameSize = 64;
+    public const int ModelGroupNameCount = 4;
+    public const int ModelGroupNameSize = 16;
 }
 
 public enum PristonSmdHeaderKind
@@ -404,25 +411,7 @@ public sealed record PristonModel(
     public PristonMaterialGroupMetadata MaterialGroup { get; init; }
     public PristonSourceTrailerMetadata SourceTrailer { get; init; }
     public bool IsAnimated => Objects.Any(o => o.IsAnimated);
-    public int LastFrame
-    {
-        get
-        {
-            var count = Objects.Count;
-            if (count == 0)
-            {
-                return 0;
-            }
-
-            var last = Objects[0].LastFrame;
-            for (var index = 1; index < count; index++)
-            {
-                last = Math.Max(last, Objects[index].LastFrame);
-            }
-
-            return last;
-        }
-    }
+    public int LastFrame => Objects.Count == 0 ? 0 : Objects.Max(o => o.LastFrame);
 
     // A bone or object is found by name, case-insensitively; the first object of a name wins.
     public int ObjectIndex(string name)

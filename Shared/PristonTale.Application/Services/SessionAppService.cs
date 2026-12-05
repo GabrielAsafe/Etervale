@@ -27,7 +27,6 @@ public sealed class SessionAppService
     private readonly DurableOperations _durable;
     private readonly WorldDataHolder _worldData;
     private readonly TimeProvider _clock;
-    private readonly CostumeCatalog _costumes;
 
     public SessionAppService(
         ISessionRegistry sessions,
@@ -37,8 +36,7 @@ public sealed class SessionAppService
         WorldCatalog world,
         WorldServer? host = null,
         WorldDataHolder? worldData = null,
-        TimeProvider? clock = null,
-        CostumeCatalog? costumes = null)
+        TimeProvider? clock = null)
     {
         _sessions = sessions;
         _classes = classes;
@@ -49,7 +47,6 @@ public sealed class SessionAppService
         _host = host;
         _worldData = worldData ?? new WorldDataHolder();
         _clock = clock ?? TimeProvider.System;
-        _costumes = costumes ?? CostumeCatalog.Empty;
     }
 
     public async Task<EnterWorldOutcome> EnterWorldAsync(string sessionToken, string characterName, CancellationToken ct = default)
@@ -96,7 +93,7 @@ public sealed class SessionAppService
             var character = new PlayerCharacter(_classes.Get((PlayerClass)record.JobCode), record.Name, record.Level, attributes);
             try
             {
-                CharacterStateCodec.Restore(character, record, _worldData.Current.Items, _costumes);
+                CharacterStateCodec.Restore(character, record, _worldData.Current.Items);
                 SavedPremium.Restore(character, record.Premium, _clock.GetUtcNow().ToUnixTimeSeconds());
             }
             catch (Exception exception) when (exception is InvalidDataException or JsonException or ArgumentException)

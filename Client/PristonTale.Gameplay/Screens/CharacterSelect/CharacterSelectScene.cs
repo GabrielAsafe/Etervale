@@ -103,7 +103,6 @@ internal sealed class CharacterSelectScene
         _assetRoot = assetRoot;
         _camera = camera;
         _log = log;
-        EquipmentVisuals.SetCostumeCatalog(CostumeVisualCatalog.Load(assetRoot, log));
         _collision = BuildCollision(stage);
     }
 
@@ -177,26 +176,11 @@ internal sealed class CharacterSelectScene
             for (var faceIndex = 0; faceIndex < CharacterFace.FaceCount; faceIndex++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                preparations.Add(PrepareJobFaceAsync(
-                    jobs[jobIndex], visuals, faceIndex));
+                preparations.Add(_playerComposer.PrepareAsync(_assetRoot, visuals, faceIndex));
             }
         }
 
         await Task.WhenAll(preparations).WaitAsync(cancellationToken);
-    }
-
-    private async Task PrepareJobFaceAsync(
-        PlayerClass job, CharacterVisualSet visuals, int faceIndex)
-    {
-        try
-        {
-            await _playerComposer.PrepareAsync(_assetRoot, visuals, faceIndex);
-        }
-        catch (Exception ex)
-        {
-            _log.Error($"[CharSelect] Model failed: class={job}, face={faceIndex}, visuals={visuals}", ex);
-            throw;
-        }
     }
 
     public void BuildJobLineup(CharacterBrood brood)
@@ -567,7 +551,7 @@ internal sealed class CharacterSelectScene
             summary.Tier,
             summary.FaceIndex,
             summary.HairIndex);
-        // The roster shows the character in its armour, empty-handed.
+        // The roster shows the character in its armour or costume, empty-handed.
         visuals = EquipmentVisuals.Apply(
             visuals,
             summary.ArmorKey,

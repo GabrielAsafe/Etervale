@@ -32,10 +32,6 @@ public sealed class PristonSmdReader
         0x8F, 0x42, 0x8F, 0xA8, 0x1B, 0x84, 0xAA, 0x00
     ];
 
-    // The inspector needs the same signature check the game reader uses for binary-header models.
-    public static bool HasBinaryModelSignature(ReadOnlySpan<byte> header) =>
-        header.SequenceEqual(BinaryModelHeader);
-
     private readonly PristonAssetCache _cache;
 
     public PristonSmdReader()
@@ -69,7 +65,7 @@ public sealed class PristonSmdReader
 
     private static PristonStage ParseStage(string path)
     {
-        var data = AssetFiles.ReadAllBytes(path);
+        var data = AssetMask.ReadSmd(path);
         var cursor = new BinaryCursor(data);
         var header = ReadHeader(cursor);
         if (!IsStageHeader(header.Kind))
@@ -139,7 +135,7 @@ public sealed class PristonSmdReader
 
     private static PristonModel ParseModel(string path)
     {
-        var data = AssetFiles.ReadAllBytes(path);
+        var data = AssetMask.ReadSmd(path);
         var cursor = new BinaryCursor(data);
         var header = ReadHeader(cursor);
         var stageSignatureWithModelLayout = IsStageHeader(header.Kind) && header.ObjectCount > 0 && LooksLikeModelLayout(data, header, requireObjectHead: true);

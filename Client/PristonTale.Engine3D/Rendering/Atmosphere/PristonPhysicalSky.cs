@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Content;
 using Microsoft.Xna.Framework.Graphics;
@@ -77,10 +76,6 @@ public sealed class PristonPhysicalSky : IDisposable
     private RenderTarget2D _cloudsHistory;
     private RenderTarget2D _cloudsUpdate;
     private bool _tablesBuilt;
-    private (Vector4 Sun, Vector4 Moon)? _skyViewKey;
-
-    internal static (Vector4 Sun, Vector4 Moon) SkyViewKey(in PristonSkyInputs inputs) =>
-        (new Vector4(inputs.TowardSun, inputs.SunLight), new Vector4(inputs.TowardMoon, inputs.MoonLight));
     private Vector2 _lastCloudOffset;
     private float _overcast;
     private bool _cloudsValid;
@@ -97,17 +92,7 @@ public sealed class PristonPhysicalSky : IDisposable
         _cloudShadow = new RenderTarget2D(device, CloudShadowSize, CloudShadowSize, false, SurfaceFormat.Color, DepthFormat.None, 0,
             RenderTargetUsage.PreserveContents);
         _noise = new Texture3D(device, PristonCloudNoise.Size, PristonCloudNoise.Size, PristonCloudNoise.Size, false, SurfaceFormat.HalfVector4);
-        var started = Stopwatch.GetTimestamp();
-        _noise.SetData(PristonCloudNoise.GetDefault());
-        (log ?? ConsoleClientLog.Instance).Info($"[Sky] Cloud noise wait and upload: {Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1} ms.");
-        _device.DeviceReset += OnDeviceReset;
-    }
-
-    private void OnDeviceReset(object sender, EventArgs args)
-    {
-        _tablesBuilt = false;
-        _skyViewKey = null;
-        _cloudsValid = false;
+        _noise.SetData(PristonCloudNoise.Generate());
     }
 
     // The clouds' transmittance toward the sun over CloudShadowExtent km around the camera, and how surfaces read it
@@ -135,14 +120,7 @@ public sealed class PristonPhysicalSky : IDisposable
 
         Set("TransmittanceLut", _transmittance);
         Set("MultipleLut", _multiple);
-        // The preserved SkyView target depends only on these lights and the immutable atmosphere tables.
-        // Exact comparison avoids changing lighting, exposure or day/night transitions.
-        var key = SkyViewKey(inputs);
-        if (_skyViewKey != key)
-        {
-            Pass(_skyView, "SkyView");
-            _skyViewKey = key;
-        }
+        Pass(_skyView, "SkyView");
         Set("SkyViewLut", _skyView);
         Set("CloudNoise", _noise);
 
@@ -201,11 +179,7 @@ public sealed class PristonPhysicalSky : IDisposable
 
         _cloudsValid = true;
 
-        // No surface samples the cloud shadow when its strength is zero.
-        if (shadowStrength > 0f)
-        {
-            Pass(_cloudShadow, "CloudShadow");
-        }
+        Pass(_cloudShadow, "CloudShadow");
         var extent = CloudShadowExtent * WorldUnitsPerKilometre;
         CloudShadowParams = new Vector4(1f / extent, camera.X, camera.Z, MathHelper.Clamp(shadowStrength, 0f, 1f));
     }
@@ -259,7 +233,6 @@ public sealed class PristonPhysicalSky : IDisposable
 
     public void Dispose()
     {
-        _device.DeviceReset -= OnDeviceReset;
         _effect.Dispose();
         _transmittance.Dispose();
         _multiple.Dispose();

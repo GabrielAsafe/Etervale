@@ -23,7 +23,7 @@ public sealed class HudGroundLabels
 
     public void Draw(HudPainter painter, HudLayout layout, IReadOnlyList<GroundLabel> labels, Action<Guid, Rectangle> placed)
     {
-        var scale = layout.PixelScale;
+        var scale = layout.Mobile ? layout.PixelScale : Math.Max(1, layout.Scale);
         var (line, textTop) = painter.NameBoxText(HudPainter.TextScale, PadY);
         _placed.Clear();
         foreach (var label in labels)

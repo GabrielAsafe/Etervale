@@ -1,5 +1,19 @@
 using PristonTale.Tests;
 
+if (args.Length == 2 && args[0] == "--verify-xnb-readers")
+{
+    try
+    {
+        XnbReaderTests.VerifyArchive(args[1]);
+        return 0;
+    }
+    catch (Exception exception)
+    {
+        Console.Error.WriteLine(exception);
+        return 1;
+    }
+}
+
 if (args.Length == 2 && args[0] == "--benchmark-parsing")
 {
     BinaryReadBenchmark.Run(args[1]);
@@ -228,9 +242,10 @@ if (args.Length == 3 && args[0] == "--inspect-actor")
     return 0;
 }
 
-if (args.Length == 4 && args[0] == "--benchmark-presence")
+if (args.Length is 4 or 5 && args[0] == "--benchmark-presence" && (args.Length == 4 || args[4] == "--allocations"))
 {
-    PresenceLoadBenchmark.Run(args[1].Split(',').Select(int.Parse).ToArray(), args[2].Split(','), int.Parse(args[3]));
+    PresenceLoadBenchmark.Run(args[1].Split(',').Select(int.Parse).ToArray(), args[2].Split(','), int.Parse(args[3]),
+        allocations: args.Length == 5);
     return 0;
 }
 

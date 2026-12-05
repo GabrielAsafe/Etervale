@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Collections.Generic;
 using MonoGame.Framework.Utilities;
@@ -17,7 +18,11 @@ namespace Microsoft.Xna.Framework.Content
     {
         private static readonly object _locker;
 
-        private static readonly Dictionary<string, Func<ContentTypeReader>> BuiltInCreators = new Dictionary<string, Func<ContentTypeReader>>(StringComparer.Ordinal);
+        private static readonly Dictionary<Type, ContentTypeReader> _contentReadersCache;
+
+        // Etervale fork: built-in factories match the XNB type identity across assembly versions.
+        private static readonly Dictionary<string, Func<ContentTypeReader>> BuiltInCreators =
+            new Dictionary<string, Func<ContentTypeReader>>(StringComparer.Ordinal);
 
         private Dictionary<Type, ContentTypeReader> _contentReaders;
 
@@ -28,9 +33,10 @@ namespace Microsoft.Xna.Framework.Content
         static ContentTypeReaderManager()
         {
             _locker = new object();
+            _contentReadersCache = new Dictionary<Type, ContentTypeReader>(255);
             _assemblyName = ReflectionHelpers.GetAssembly(typeof(ContentTypeReaderManager)).FullName;
 
-            // Built-in content readers are created directly, without reflection.
+            // The common readers are directly constructed, including in a trimmed application.
             RegisterBuiltIn(() => new AlphaTestEffectReader());
             RegisterBuiltIn(() => new ArrayReader<int>());
             RegisterBuiltIn(() => new ArrayReader<float>());
@@ -140,25 +146,87 @@ namespace Microsoft.Xna.Framework.Content
             var needsInitialize = new BitArray(numberOfReaders);
             _contentReaders = new Dictionary<Type, ContentTypeReader>(numberOfReaders);
 
-            // Keep reader creation and initialization serialized across concurrent loads.
+            // Lock until we're done allocating and initializing any new
+            // content type readers...  this ensures we can load content
+            // from multiple threads and still cache the readers.
             lock (_locker)
             {
                 // For each reader in the file, we read out the length of the string which contains the type of the reader,
-                // then we read out the string and instantiate the reader through its registered factory.
+                // then instantiate the reader through its factory, or the desktop reflection fallback.
                 for (var i = 0; i < numberOfReaders; i++)
                 {
                     // This string tells us what reader we need to decode the following data
                     string originalReaderTypeString = reader.ReadString();
 
                     Func<ContentTypeReader> readerFunc;
-                    if (!TryGetCreator(originalReaderTypeString, out readerFunc))
+                    if (TryGetCreator(originalReaderTypeString, out readerFunc))
+                    {
+                        contentReaders[i] = readerFunc();
+                        needsInitialize[i] = true;
+                    }
+                    else if (ReflectionReadersEnabled())
+                    {
+                        // Need to resolve namespace differences
+                        string readerTypeString = originalReaderTypeString;
+
+                        readerTypeString = PrepareType(readerTypeString);
+
+                        Type l_readerType = null;
+                        try
+                        {
+                            // This might fail in AOT context and we need to properly warn the user on what to do if it happens
+#pragma warning disable IL2057
+                            l_readerType = Type.GetType(readerTypeString);
+#pragma warning restore IL2057
+                        }
+                        catch (NotSupportedException)
+                        {
+                            // This will not trigger on recent NativeAOT versions, it will crash later on GetDefaultConstructor() with a native access violation
+                            // but we keep this catch block for backward compatibility with older NativeAOT
+                            throw new NotSupportedException("It seems that you are using PublishAot and trying to load assets with a reflection-based serializer (which is not natively supported). To work around this error, call ContentTypeReaderManager.AddTypeCreator() in your Game constructor with the following type: " + originalReaderTypeString);
+                        }
+
+                        if (l_readerType != null)
+                        {
+                            ContentTypeReader typeReader;
+                            if (!_contentReadersCache.TryGetValue(l_readerType, out typeReader))
+                            {
+                                try
+                                {
+                                    typeReader = l_readerType.GetDefaultConstructor().Invoke(null) as ContentTypeReader;
+                                }
+                                catch (TargetInvocationException ex)
+                                {
+                                    // If you are getting here, the Mono runtime is most likely not able to JIT the type.
+                                    // In particular, MonoTouch needs help instantiating types that are only defined in strings in Xnb files.
+                                    throw new InvalidOperationException(
+                                        "Failed to get default constructor for ContentTypeReader. To work around, add a creation function to ContentTypeReaderManager.AddTypeCreator() " +
+                                        "with the following failed type string: " + originalReaderTypeString, ex);
+                                }
+                                // Catching non-CLS compliant exceptions to catch native exceptions like Access Violations on NativeAOT
+                                catch
+                                {
+                                    throw new NotSupportedException("It seems that you are using PublishAot and trying to load assets with a reflection-based serializer (which is not natively supported). To work around this error, call ContentTypeReaderManager.AddTypeCreator() in your Game constructor with the following type: " + originalReaderTypeString);
+                                }
+
+                                needsInitialize[i] = true;
+
+                                _contentReadersCache.Add(l_readerType, typeReader);
+                            }
+
+                            contentReaders[i] = typeReader;
+                        }
+                        else
+                            throw new ContentLoadException(
+                                    "Could not find ContentTypeReader Type. Please ensure the name of the Assembly that contains the Type matches the assembly in the full type name: " +
+                                    originalReaderTypeString + " (" + readerTypeString + "). " +
+                                    " If you are using trimming, PublishAOT, or targeting mobile platforms, you should call ContentTypeReaderManager.AddTypeCreator() on that reader type somewhere in your code.");
+                    }
+                    else
                     {
                         throw new ContentLoadException("No registered XNB content reader: " + originalReaderTypeString
-                            + ". Register the reader with ContentTypeReaderManager.AddTypeCreator before loading this asset.");
+                            + ". Register a factory with ContentTypeReaderManager.AddTypeCreator before loading this asset.");
                     }
-
-                    contentReaders[i] = readerFunc();
-                    needsInitialize[i] = true;
 
                     var targetType = contentReaders[i].TargetType;
                     if (targetType != null)
@@ -218,10 +286,21 @@ namespace Microsoft.Xna.Framework.Content
             return preparedType;
         }
 
-        // Match the registered built-ins across XNB assembly versions and the XNA/MonoGame core-library aliases.
+        // Etervale fork: the Android host disables the desktop fallback; a linker substitution removes the
+        // unreachable reflection branch in trimmed applications. Ordinary desktop applications retain it.
+        private static bool ReflectionReadersEnabled()
+        {
+            return !AppContext.TryGetSwitch("Etervale.Content.ReflectionReaders", out var enabled) || enabled;
+        }
+
         private static string CanonicalReaderName(string name)
         {
-            return Regex.Replace(PrepareType(name), @",\s*(Version|Culture|PublicKeyToken)=[^,\]]+", string.Empty);
+            // Strip assembly metadata, not the assembly name. Normalize only the known framework aliases,
+            // including the core-library qualifiers inside the closed generic names in a SpriteFont XNB.
+            name = Regex.Replace(name, @",\s*(Version|Culture|PublicKeyToken|Retargetable|ProcessorArchitecture)\s*=[^,\]]+", string.Empty);
+            name = Regex.Replace(name, @",\s*Microsoft\.Xna\.Framework(?:\.Graphics|\.Video)?(?=,|\]|$)", ", MonoGame.Framework");
+            name = Regex.Replace(name, @",\s*(mscorlib|System\.Private\.CoreLib|System\.Runtime|netstandard)(?=,|\]|$)", ", System.Private.CoreLib");
+            return Regex.Replace(name, @",\s*", ", ");
         }
 
         private static void RegisterBuiltIn<T>(Func<T> create) where T : ContentTypeReader
@@ -236,19 +315,20 @@ namespace Microsoft.Xna.Framework.Content
             return typeCreators.TryGetValue(name, out create) || BuiltInCreators.TryGetValue(CanonicalReaderName(name), out create);
         }
 
-        /// <summary>Tests whether the XNB reader name has an explicit factory.</summary>
+        /// <summary>Returns whether the XNB reader name has a registered factory, without reflection.</summary>
         /// <param name="typeString">The name stored in the XNB reader table.</param>
-        /// <returns>True when a reader factory is available.</returns>
+        /// <returns>True when a factory is registered.</returns>
         public static bool HasTypeCreator(string typeString)
         {
             lock (_locker)
             {
-                return TryGetCreator(typeString, out _);
+                return !string.IsNullOrEmpty(typeString) && TryGetCreator(typeString, out _);
             }
         }
 
-        // Custom readers use their exact XNB names and an explicit factory.
-        private static Dictionary<string, Func<ContentTypeReader>> typeCreators = new Dictionary<string, Func<ContentTypeReader>>();
+        // Custom readers are keyed by their exact XNB names; built-in factories are permanent.
+        private static readonly Dictionary<string, Func<ContentTypeReader>> typeCreators =
+            new Dictionary<string, Func<ContentTypeReader>>(StringComparer.Ordinal);
 
         /// <summary>
         /// Registers a function to create a <see cref="ContentTypeReader"/> instance used to read an object of the
@@ -260,16 +340,26 @@ namespace Microsoft.Xna.Framework.Content
         /// <exception cref="ArgumentNullException">If the <paramref name="typeString"/> parameter is null or an empty string.</exception>
         public static void AddTypeCreator(string typeString, Func<ContentTypeReader> createFunction)
         {
-            if (!typeCreators.ContainsKey(typeString))
-                typeCreators.Add(typeString, createFunction);
+            if (string.IsNullOrEmpty(typeString))
+                throw new ArgumentNullException(nameof(typeString));
+            if (createFunction == null)
+                throw new ArgumentNullException(nameof(createFunction));
+            lock (_locker)
+            {
+                if (!typeCreators.ContainsKey(typeString))
+                    typeCreators.Add(typeString, createFunction);
+            }
         }
 
         /// <summary>
-        /// Clears custom content type creators that were registered with <see cref="AddTypeCreator(string, Func{ContentTypeReader})"/>
+        /// Clears custom creators registered with <see cref="AddTypeCreator(string, Func{ContentTypeReader})"/>; built-in factories remain.
         /// </summary>
         public static void ClearTypeCreators()
         {
-            typeCreators.Clear();
+            lock (_locker)
+            {
+                typeCreators.Clear();
+            }
         }
 
     }

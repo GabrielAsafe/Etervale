@@ -9,10 +9,6 @@ namespace PristonTale.Gameplay.World.Remote;
 public static class EquipmentVisuals
 {
     private static readonly Dictionary<string, (int Index, string Mesh, bool LeftHand, string VillageBone)> Items = BuildItems();
-    private static CostumeVisualCatalog _costumeCatalog = CostumeVisualCatalog.Empty;
-
-    public static void SetCostumeCatalog(CostumeVisualCatalog catalog) => _costumeCatalog = catalog ?? CostumeVisualCatalog.Empty;
-    public static bool IsCostume(string key) => _costumeCatalog.HasCostume(key);
 
     // A class that carries a family otherwise than the catalog's hand and village bone: the Assassin holds a dagger in
     // each hand, the left one on its fifth weapon bone, and hangs the two on its back in a village; the Martial Artist
@@ -63,17 +59,14 @@ public static class EquipmentVisuals
         return $"image/sinimage/Items/DropItem/{prefix}{item.Mesh}.smd";
     }
 
-    public static CharacterVisualSet Apply(CharacterVisualSet defaults, string armor, string weapon, string offHand, bool village, uint jobMask, string costume = "")
+    // A worn costume with a body in the table draws it over the armour's. A costume or armour without one keeps the class
+    // body (the premium sets' wings are an effect, CostumeWings), so one unknown item cannot stop the frame that draws its
+    // wearer.
+    public static CharacterVisualSet Apply(CharacterVisualSet defaults, string armor, string weapon, string offHand, bool village, uint jobMask,
+        string costume = "")
     {
         string body = defaults.Body.InxExtensionPath;
-        // Premium costume bodies (CA) keep the class body; their wings are an effect (CostumeWings). An armour without a
-        // body in the table also keeps it, so one unknown item cannot stop the frame that draws its wearer.
-        if (!string.IsNullOrEmpty(costume) && _costumeCatalog.TryBody(costume, defaults.ArmorTableIndex, out var wornBody))
-        {
-            body = wornBody;
-        }
-        else if (!string.IsNullOrEmpty(armor) && !armor.StartsWith("CA", StringComparison.OrdinalIgnoreCase)
-            && EquipmentVisualTables.ArmorSlots.TryGetValue(armor, out var index))
+        if ((BodySlot(costume) ?? BodySlot(armor)) is { } index)
         {
             if ((uint)defaults.ArmorTableIndex >= (uint)EquipmentVisualTables.Armors.Length)
             {
@@ -97,6 +90,9 @@ public static class EquipmentVisuals
             JobMask = jobMask
         };
     }
+
+    private static int? BodySlot(string key) =>
+        !string.IsNullOrEmpty(key) && EquipmentVisualTables.ArmorSlots.TryGetValue(key, out var index) ? index : null;
 
     // True when the item is held in the left hand (bows); false for the right hand or an unknown key.
     public static bool HeldInLeftHand(string key) => Items.TryGetValue(key, out var item) && item.LeftHand;
@@ -125,7 +121,7 @@ public static class EquipmentVisuals
 
         foreach (var carry in Carries)
         {
-            if (visuals.JobMask == CharacterClassDef.JobMaskOf(carry.Class) && visuals.WeaponKey.StartsWith(carry.Family, StringComparison.OrdinalIgnoreCase))
+            if (visuals.JobMask == PlayerClasses.JobMask(carry.Class) && visuals.WeaponKey.StartsWith(carry.Family, StringComparison.OrdinalIgnoreCase))
             {
                 return carry;
             }

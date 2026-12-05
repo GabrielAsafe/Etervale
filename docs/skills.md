@@ -5,9 +5,6 @@ a skill master, server-side cast resolution (`Shared/PristonTale.Application/Wor
 status extension messages, and the client skill window, mouse sockets, cast flow, buff bar and skill VFX hooks.
 Monster skills are a separate system (see [world.md](world.md)); they share only the status-effect engine and messages.
 
-The runtime catalog uses source-generated JSON metadata for both class entries and skill rules. Missing members,
-including nested rule members, inherit typed defaults. Hex codes and recursive unknown-property checks are preserved.
-
 ## Read this when
 
 - Changing a number of a class skill (damage, cost, cooldown, duration, range, area, motion, effect name).
@@ -163,6 +160,10 @@ A JSON array (comments and trailing commas allowed) of objects. Each object is p
 (definition) and, when `kind` is present, as `SkillRule` from the same object. Names are camel case, enums are strings
 (flags enums take `"A, B"`), skill codes are hex strings or numbers. An unknown property is refused (`InvalidDataException` naming the file and the
 property).
+
+The runtime uses `SkillRuntimeJsonContext` for the two generated contracts and the known-property check.
+`GeneratedJsonDefaults` in Contracts supplies absent initializers in the registered authored records and nested arrays;
+explicit values are retained. The desktop authoring tools may still use the open-ended `SkillRuleCatalog.JsonOptions`.
 
 Conventions: `[10]` is a per-rank table with exactly ten entries (rank 1..10; validation rejects other lengths, `[]`
 means absent); `SkillRule.At` clamps the rank into the table. Distances are world units (wire scales them by 256).

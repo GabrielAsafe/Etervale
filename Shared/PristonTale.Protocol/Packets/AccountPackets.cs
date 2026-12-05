@@ -109,11 +109,10 @@ public readonly record struct LoginResultPacket(LoginFailure Status)
 // One character of the account as character select shows it; item codes are 0 for an empty slot, the clan name empty out
 // of a clan.
 public sealed record CharacterListEntry(string Name, PlayerClass Class, int Level, int Tier, int FaceIndex, int HairIndex, uint WeaponCode, uint ArmorCode,
-    uint OffHandCode, bool InVillage, string ClanName = "")
+    uint OffHandCode, bool InVillage, string ClanName = "", uint CostumeCode = 0)
 {
     public const int MaxSize = 2 + AccountWire.MaxNameBytes + 4 + 4 + 4 + 12 + 4 + 2 + ClanWire.MaxClanNameBytes;
     private const byte VillageFlag = 1;
-    public uint CostumeCode { get; init; }
 
     public void Write(ref PacketWriter writer)
     {
@@ -145,8 +144,7 @@ public sealed record CharacterListEntry(string Name, PlayerClass Class, int Leve
         var offHand = reader.UInt32();
         var costume = reader.UInt32();
         var clan = Utf8Text.Read(ref reader, ClanWire.MaxClanNameBytes, "Character list");
-        return new CharacterListEntry(name, playerClass, level, tier, face, hair, weapon, armor, offHand, (flags & VillageFlag) != 0, clan)
-        { CostumeCode = costume };
+        return new CharacterListEntry(name, playerClass, level, tier, face, hair, weapon, armor, offHand, (flags & VillageFlag) != 0, clan, costume);
     }
 }
 

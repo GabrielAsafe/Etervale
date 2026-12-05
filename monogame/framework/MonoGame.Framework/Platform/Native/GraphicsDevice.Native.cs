@@ -20,18 +20,6 @@ public partial class GraphicsDevice
 
     private int _currentFrame = -1;
 
-    /// <summary>Compatibility switch for older Android startup code; all native devices now defer finalizers.</summary>
-    public static bool EtervaleAndroidDeferredFinalizers { get => true; set { } }
-
-    /// <summary>Number of resource finalizers accepted by the device's deferred queue.</summary>
-    public long EtervaleNativeFinalizersQueued { get { lock (_resourcesLock) return _finalizationQueued; } }
-
-    /// <summary>Number of queued finalizers processed at a graphics-device boundary.</summary>
-    public long EtervaleNativeFinalizersDrained { get { lock (_resourcesLock) return _finalizationDrained; } }
-
-    /// <summary>Number of finalizer requests rejected after the native device started closing.</summary>
-    public long EtervaleNativeFinalizersRejected { get { lock (_resourcesLock) return _finalizationRejected; } }
-
     private readonly Dictionary<int, DynamicVertexBuffer> _userVertexBuffers = new Dictionary<int, DynamicVertexBuffer>();
     private DynamicIndexBuffer _userIndexBuffer16;
     private DynamicIndexBuffer _userIndexBuffer32;
@@ -112,7 +100,7 @@ public partial class GraphicsDevice
         // sample count after caps are updated.
         int requestedMultiSampleCount = NormalizeMultiSampleCount(PresentationParameters.MultiSampleCount, MaxMultiSampleCount);
 
-        MGG.GraphicsDevice_ResizeSwapchain(
+        if (MGG.GraphicsDevice_ResizeSwapchain(
                 Handle,
                 PresentationParameters.DeviceWindowHandle,
                 PresentationParameters.BackBufferWidth,
@@ -120,7 +108,11 @@ public partial class GraphicsDevice
                 PresentationParameters.BackBufferFormat,
                 PresentationParameters.DepthStencilFormat,
                 requestedMultiSampleCount,
-                PresentationParameters.PresentationInterval.GetSyncInterval());
+                PresentationParameters.PresentationInterval.GetSyncInterval()) == 0)
+        {
+            _currentFrame = -1;
+            throw new InvalidOperationException("The native graphics surface is unavailable.");
+        }
 
         RefreshCapabilities();
         UpdateBackBufferMultiSampleCount(requestedMultiSampleCount);
@@ -143,6 +135,13 @@ public partial class GraphicsDevice
             return 0;
 
         return MGG.GraphicsDevice_GetRenderTarget2DMultiSampleCount(Handle, format, depthFormat, normalized);
+    }
+
+    // Etervale fork (issue 038): query enabled features, format features and exact image usage.
+    /// <summary>Returns whether the Native device can create and linearly sample the requested compressed 2D image.</summary>
+    public unsafe bool SupportsCompressedTexture2D(SurfaceFormat format, int width, int height, int mipmaps, int slices = 1)
+    {
+        return MGG.GraphicsDevice_SupportsCompressedTexture2D(Handle, format, width, height, mipmaps, slices) != 0;
     }
 
     internal int PlatformGetMaxMultiSampleCount(SurfaceFormat format)
@@ -172,7 +171,7 @@ public partial class GraphicsDevice
         }
 
         // Now resize the back buffer.
-        MGG.GraphicsDevice_ResizeSwapchain(
+        if (MGG.GraphicsDevice_ResizeSwapchain(
             Handle,
             PresentationParameters.DeviceWindowHandle,
             PresentationParameters.BackBufferWidth,
@@ -180,7 +179,11 @@ public partial class GraphicsDevice
             PresentationParameters.BackBufferFormat,
             PresentationParameters.DepthStencilFormat,
             requestedMultiSampleCount,
-            PresentationParameters.PresentationInterval.GetSyncInterval());
+            PresentationParameters.PresentationInterval.GetSyncInterval()) == 0)
+        {
+            _currentFrame = -1;
+            throw new InvalidOperationException("The native graphics surface is unavailable.");
+        }
 
         if (PlatformInfo.GraphicsBackend == GraphicsBackend.OpenGL)
         {
@@ -239,6 +242,10 @@ public partial class GraphicsDevice
 
         // Start the command buffer now.
         _currentFrame = MGG.GraphicsDevice_BeginFrame(Handle);
+        if (_currentFrame < 0)
+        {
+            throw new InvalidOperationException("The native graphics surface could not be restored.");
+        }
 
         // We must reapply all the state on a new command buffer.
         _scissorRectangleDirty = true;
@@ -294,7 +301,7 @@ public partial class GraphicsDevice
             _userIndexBuffer32 = null;
         }
 
-        DefaultTexture.Dispose();
+        DefaultTexture?.Dispose();
 
         if (Handle != null)
         {
@@ -311,6 +318,18 @@ public partial class GraphicsDevice
         var syncInterval = PresentationParameters.PresentationInterval.GetSyncInterval();
         MGG.GraphicsDevice_Present(Handle, _currentFrame, syncInterval);
         _currentFrame = -1;
+    }
+
+    internal unsafe void ResizeNativeWindow()
+    {
+        var parameters = PresentationParameters;
+        _currentFrame = -1;
+        if (MGG.GraphicsDevice_ResizeSwapchain(Handle, parameters.DeviceWindowHandle, parameters.BackBufferWidth,
+                parameters.BackBufferHeight, parameters.BackBufferFormat, parameters.DepthStencilFormat,
+                parameters.MultiSampleCount, parameters.PresentationInterval.GetSyncInterval()) == 0)
+        {
+            throw new InvalidOperationException("The native graphics surface is unavailable after resize.");
+        }
     }
 
     private unsafe void PlatformSetViewport(ref Viewport viewport)

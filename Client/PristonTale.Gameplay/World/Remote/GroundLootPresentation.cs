@@ -167,6 +167,56 @@ public sealed class GroundLootPresentation(IActorScene scene, PristonActorLoader
         return drop is not null;
     }
 
+    internal bool TryFindNextMobile(Vector3 origin, float radius, Guid current, out Guid id, out Vector3 position)
+    {
+        var limit = radius * radius;
+        var currentDistance = -1f;
+        if (TryGet(current, out var currentPosition) && MathF.Abs(currentPosition.Y - origin.Y) <= 96f)
+        {
+            var distance = PlanarDistance(currentPosition, origin);
+            if (distance < limit)
+            {
+                currentDistance = distance;
+            }
+        }
+        Guid first = Guid.Empty, next = Guid.Empty;
+        Vector3 firstPosition = default, nextPosition = default;
+        var firstDistance = float.PositiveInfinity;
+        var nextDistance = float.PositiveInfinity;
+        foreach (var entry in _entries.Values)
+        {
+            if (!entry.FloorFound || MathF.Abs(entry.Position.Y - origin.Y) > 96f)
+            {
+                continue;
+            }
+            var distance = PlanarDistance(entry.Position, origin);
+            if (!float.IsFinite(distance) || distance >= limit)
+            {
+                continue;
+            }
+            var candidate = entry.Drop.Id;
+            if (Compare(distance, candidate, firstDistance, first) < 0)
+            {
+                first = candidate;
+                firstPosition = entry.Position;
+                firstDistance = distance;
+            }
+            if (currentDistance >= 0f && Compare(distance, candidate, currentDistance, current) > 0
+                && Compare(distance, candidate, nextDistance, next) < 0)
+            {
+                next = candidate;
+                nextPosition = entry.Position;
+                nextDistance = distance;
+            }
+        }
+        id = next == Guid.Empty ? first : next;
+        position = next == Guid.Empty ? firstPosition : nextPosition;
+        return id != Guid.Empty;
+
+        static float PlanarDistance(Vector3 a, Vector3 b) => (a.X - b.X) * (a.X - b.X) + (a.Z - b.Z) * (a.Z - b.Z);
+        static int Compare(float a, Guid aId, float b, Guid bId) => a != b ? a.CompareTo(b) : aId.CompareTo(bId);
+    }
+
     public bool TryGet(Guid id, out Vector3 position)
     {
         if (_entries.TryGetValue(id, out var entry) && entry.FloorFound)
@@ -177,74 +227,6 @@ public sealed class GroundLootPresentation(IActorScene scene, PristonActorLoader
 
         position = default;
         return false;
-    }
-
-    // ETERVALE_MOBILE_UI_V32: um drop próximo ao jogador, em terreno já
-    // validado; não inclui pisos muito acima/abaixo nem modelos ainda não pousados.
-    public bool TryFindNearest(Vector3 origin,float maxRadius,out Guid id,out Vector3 position)
-    {
-        id=Guid.Empty;
-        position=default;
-        float nearest=maxRadius*maxRadius;
-        foreach(var entry in _entries.Values)
-        {
-            if(!entry.FloorFound || MathF.Abs(entry.Position.Y-origin.Y)>96f) continue;
-            float dx=entry.Position.X-origin.X;
-            float dz=entry.Position.Z-origin.Z;
-            float distance=dx*dx+dz*dz;
-            if(distance>=nearest)continue;
-            nearest=distance;
-            id=entry.Drop.Id;
-            position=entry.Position;
-        }
-        return id!=Guid.Empty;
-    }
-
-    // Cycle by squared planar distance then GUID. No list allocation, deterministic ties and wrap.
-    internal static int CompareMobileDrops(float distance, Guid id, float otherDistance, Guid otherId)
-    {
-        var order = distance.CompareTo(otherDistance);
-        return order != 0 ? order : id.CompareTo(otherId);
-    }
-
-    public bool TryFindNextMobile(Vector3 origin, float radius, Guid current, out Guid id, out Vector3 position)
-    {
-        var limit = radius * radius;
-        var currentDistance = -1f;
-        if (TryGet(current, out var currentPosition) && MathF.Abs(currentPosition.Y - origin.Y) <= 96f)
-        {
-            var delta = currentPosition - origin;
-            var distance = delta.X * delta.X + delta.Z * delta.Z;
-            if (distance < limit) currentDistance = distance;
-        }
-        Guid first = Guid.Empty, next = Guid.Empty;
-        Vector3 firstPosition = default, nextPosition = default;
-        var firstDistance = float.MaxValue;
-        var nextDistance = float.MaxValue;
-        foreach (var entry in _entries.Values)
-        {
-            if (!entry.FloorFound || MathF.Abs(entry.Position.Y - origin.Y) > 96f) continue;
-            var delta = entry.Position - origin;
-            var distance = delta.X * delta.X + delta.Z * delta.Z;
-            if (!float.IsFinite(distance) || distance >= limit) continue;
-            var candidate = entry.Drop.Id;
-            if (first == Guid.Empty || CompareMobileDrops(distance, candidate, firstDistance, first) < 0)
-            {
-                first = candidate;
-                firstPosition = entry.Position;
-                firstDistance = distance;
-            }
-            if (currentDistance >= 0f && CompareMobileDrops(distance, candidate, currentDistance, current) > 0
-                && (next == Guid.Empty || CompareMobileDrops(distance, candidate, nextDistance, next) < 0))
-            {
-                next = candidate;
-                nextPosition = entry.Position;
-                nextDistance = distance;
-            }
-        }
-        id = next == Guid.Empty ? first : next;
-        position = next == Guid.Empty ? firstPosition : nextPosition;
-        return id != Guid.Empty;
     }
 
     // The drop nearest along x within reach of the origin and within depth of its z.
@@ -271,17 +253,6 @@ public sealed class GroundLootPresentation(IActorScene scene, PristonActorLoader
     {
         id = Guid.Empty;
         position = default;
-        // An explicit label click takes precedence over a drop's 3D pick volume.
-        foreach (var entry in _entries.Values)
-        {
-            if (entry.FloorFound && (showAllLabels || entry.Drop.Id == _hovered) && entry.LabelBounds.Contains(cursor))
-            {
-                id = entry.Drop.Id;
-                position = entry.Position;
-                return true;
-            }
-        }
-
         float nearest = float.MaxValue;
         foreach (var entry in _entries.Values)
         {
@@ -290,7 +261,14 @@ public sealed class GroundLootPresentation(IActorScene scene, PristonActorLoader
                 continue;
             }
 
-            var hit = ray.Intersects(new BoundingSphere(entry.Position + Vector3.Up * 7, 16));
+            if ((showAllLabels || entry.Drop.Id == _hovered) && entry.LabelBounds.Contains(cursor))
+            {
+                id = entry.Drop.Id;
+                position = entry.Position;
+                return true;
+            }
+
+            var hit = ray.Intersects(new BoundingSphere(entry.Position + Vector3.Up * 7, 12));
             if (hit.HasValue && hit.Value < nearest)
             {
                 nearest = hit.Value;

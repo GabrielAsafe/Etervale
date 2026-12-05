@@ -58,14 +58,6 @@ internal static class CharSelectLayout
             canvas.OffsetY + 398f * canvas.Scale);
     }
 
-    public static bool FaceNameHit(Viewport vp, Point point)
-    {
-        var input = ScaledRectangle(FaceCanvas(vp), 350f, 390f, 178f, 32f);
-        var decoration = new Rectangle(vp.Width / 2 - 100,
-            FaceNameDecorationY(vp) - 2, 200, 22);
-        return input.Contains(point) || decoration.Contains(point);
-    }
-
     public static int FaceNameDecorationY(Viewport vp) => vp.Height - 66;
 
     public static Rectangle FaceThumbHit(Viewport vp, int index)

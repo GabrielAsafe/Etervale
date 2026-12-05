@@ -110,7 +110,7 @@ public sealed partial class GameScene : ISkillSceneHost
         if (_playerBody is not null && _equipmentPresentation is not null)
         {
             var village = _activeField?.Definition.State == Simulation.World.FieldState.Village;
-            _wings.Wear(_skillFx, _remote.SelfEntityId, _equipmentPresentation.ArmorKey, !village && !_playerController.IsDead, _playerBody.Position,
+            _wings.Wear(_skillFx, _remote.SelfEntityId, _equipmentPresentation.CostumeKey, !village && !_playerController.IsDead, _playerBody.Position,
                 PlayerYaw);
         }
 
@@ -120,11 +120,11 @@ public sealed partial class GameScene : ISkillSceneHost
 
     private Action<ulong, string, bool, float> _wearRemote;
 
-    private void WearRemote(ulong entityId, string armorKey, bool shown, float yaw)
+    private void WearRemote(ulong entityId, string costumeKey, bool shown, float yaw)
     {
         if (_remote.TryGetDrawnPosition(entityId, out var position))
         {
-            _wings.Wear(_skillFx, entityId, armorKey, shown, position, yaw);
+            _wings.Wear(_skillFx, entityId, costumeKey, shown, position, yaw);
         }
     }
 
@@ -196,17 +196,17 @@ public sealed partial class GameScene : ISkillSceneHost
 
         ulong target = 0;
         var kind = EntityKind.Monster;
-        if (MobileActionOnly && _remote.TryGetMobileTarget(_targetSelection.FrameId, out var selectedKind))
-        {
-            target = _targetSelection.FrameId;
-            kind = selectedKind;
-        }
-        else if (TryCursorRay(mouse, out var ray) && _remote.TryPick(ray, _remote.SelfEntityId, out var picked, out var pickedKind))
+        if (TryCursorRay(mouse, out var ray) && _remote.TryPick(ray, _remote.SelfEntityId, out var picked, out var pickedKind))
         {
             target = picked;
             kind = pickedKind;
         }
 
+        return CastAtTarget(code, rule, target, kind, rightButton);
+    }
+
+    private bool CastAtTarget(uint code, SkillRule rule, ulong target, EntityKind kind, bool rightButton)
+    {
         switch (rule.Target)
         {
             case SkillTarget.Self:
@@ -330,7 +330,7 @@ public sealed partial class GameScene : ISkillSceneHost
             return;
         }
 
-        var held = _chargeRight ? mouse.RightButton == ButtonState.Pressed : mouse.LeftButton == ButtonState.Pressed;
+        var held = ActionHeld(mouse, _chargeRight);
         if (held && SelfCasting)
         {
             return;

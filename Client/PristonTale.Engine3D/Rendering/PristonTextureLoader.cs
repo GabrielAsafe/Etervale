@@ -13,46 +13,58 @@ public sealed class PristonTextureLoader : IDisposable
     private readonly GraphicsDevice _graphicsDevice;
     private readonly IClientLog _log;
     private readonly SurfaceFormat _format;
+    private readonly SurfaceFormat _astcFormat;
+    private readonly CookedTextureStore _cooked;
     private readonly ConcurrentDictionary<string, Texture2D> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, Lazy<Task<PreparedTexture>>> _preparing = new(StringComparer.OrdinalIgnoreCase);
-    // Optional, explicit directory-scoped source fallback. Set up before loading scene textures.
-    // Never search the whole assets tree by basename: unrelated stages reuse filenames.
-    private readonly ConcurrentDictionary<string, string> _fallbackDirectories = new(StringComparer.OrdinalIgnoreCase);
-    // Per-texture override for shared directories: an opening NPC must not redirect other NPC materials.
-    private readonly ConcurrentDictionary<string, string> _namedFallbackDirectories = new(StringComparer.OrdinalIgnoreCase);
-    // ETERVALE_ANDROID_STREAMING_V8: uma descodificacao por vez no Android (picos RAM/CPU).
-    private static readonly SemaphoreSlim DecodeSlots = OperatingSystem.IsAndroid()
-        ? new SemaphoreSlim(1, 1) : new SemaphoreSlim(2, 2);
-    // Sky bootstrap is isolated from the live-streaming queue and is limited to two CPU decoders.
-    private static readonly SemaphoreSlim SkyBootstrapSlots = new(2, 2);
-    private readonly SemaphoreSlim _decodeSlots;
+    private static readonly SemaphoreSlim DecodeSlots = new(2, 2);
     // The classic alpha-test reference value.
     internal const byte AlphaCutoffByte = 60;
     private Texture2D _white;
-    private sealed record PreparedTexture(int Width, int Height, Color[][] Levels);
+    private int _residentTextureCount;
+    private int _fallbackEntries;
+    private long _residentTextureBytes;
+
+    // Only the graphics owner publishes textures; the byte count is the mip payload, not driver memory.
+    internal string CacheSummary() => $"textures={_residentTextureCount} texture_bytes={_residentTextureBytes} fallbacks={_fallbackEntries}";
+
+    internal string AstcCacheSummary()
+    {
+        var count = 0;
+        var bytes = 0L;
+        foreach (var texture in _cache.Values)
+        {
+            if (texture.Format is SurfaceFormat.Astc4X4Rgba or SurfaceFormat.Astc4X4RgbaSRgb)
+            {
+                count++;
+                bytes += EstimateBytes(texture);
+            }
+        }
+
+        return $"astc_textures={count} astc_texture_bytes={bytes}";
+    }
+
+    internal sealed record PreparedTexture(int Width, int Height, Color[][] Levels, byte[][] AstcLevels = null)
+    {
+        internal int MipCount => AstcLevels?.Length ?? Levels.Length;
+    }
 
     // Scene textures upload as sRGB formats, so the sampler decodes them before filtering and shaders read linear
     // colour. displayReferred keeps the encoded values (the sky's layers are composed in sRGB); UI textures always do.
-    public PristonTextureLoader(GraphicsDevice graphicsDevice, IClientLog log = null, bool displayReferred = false, bool skyBootstrap = false)
+    public PristonTextureLoader(GraphicsDevice graphicsDevice, IClientLog log = null, bool displayReferred = false, string cookedAssetRoot = null)
     {
         _graphicsDevice = graphicsDevice;
-        _decodeSlots = skyBootstrap && OperatingSystem.IsAndroid() ? SkyBootstrapSlots : DecodeSlots;
         _log = log ?? ConsoleClientLog.Instance;
         _format = displayReferred ? SurfaceFormat.Color : SurfaceFormat.ColorSRgb;
+        _astcFormat = displayReferred ? SurfaceFormat.Astc4X4Rgba : SurfaceFormat.Astc4X4RgbaSRgb;
+        _cooked = cookedAssetRoot is null ? null : new CookedTextureStore(cookedAssetRoot);
     }
+
+    internal string CookedSummary => _cooked?.Summary ?? "enabled=false";
+    internal string CookedStreamSummary => _cooked?.FormatSummary("cooked_") ?? "cooked_enabled=false";
 
     public Texture2D White => _white;
     public bool RequirePreparedTextures { get; set; }
-
-    public void SetFallbackDirectory(string sourceDirectory, string fallbackDirectory)
-    {
-        _fallbackDirectories[Path.GetFullPath(sourceDirectory)] = Path.GetFullPath(fallbackDirectory);
-    }
-
-    public void SetFallbackTextureDirectory(string sourceDirectory, string textureName, string fallbackDirectory)
-    {
-        _namedFallbackDirectories[CacheKey(sourceDirectory, textureName, string.Empty)] = Path.GetFullPath(fallbackDirectory);
-    }
 
     public void Initialize()
     {
@@ -63,7 +75,7 @@ public sealed class PristonTextureLoader : IDisposable
     public Task PrepareTexturesAsync(string directory, IEnumerable<PristonMaterial> materials)
     {
         var pending = new List<Task>();
-        foreach (var request in RequestsWithPbr(directory, materials))
+        foreach (var request in TextureRequests(materials))
         {
             pending.Add(PrepareAsync(directory, request.Name, request.Opacity));
         }
@@ -78,7 +90,7 @@ public sealed class PristonTextureLoader : IDisposable
     // an upload costs per call rather than per byte, so slicing it would not shorten the worst step.
     internal IEnumerable<long> UploadPreparedTextures(string directory, IEnumerable<PristonMaterial> materials)
     {
-        foreach (var request in RequestsWithPbr(directory, materials))
+        foreach (var request in TextureRequests(materials))
         {
             var key = CacheKey(directory, request.Name, request.Opacity);
             if (_cache.ContainsKey(key))
@@ -96,25 +108,13 @@ public sealed class PristonTextureLoader : IDisposable
         var bytes = 0L;
         for (var level = 0; level < texture.LevelCount; level++)
         {
-            bytes += Math.Max(1, texture.Width >> level) * (long)Math.Max(1, texture.Height >> level) * 4;
+            var width = Math.Max(1, texture.Width >> level);
+            var height = Math.Max(1, texture.Height >> level);
+            bytes += texture.Format is SurfaceFormat.Astc4X4Rgba or SurfaceFormat.Astc4X4RgbaSRgb
+                ? CookedTextureStore.AstcLevelBytes(width, height) : width * (long)height * 4;
         }
 
         return bytes;
-    }
-
-    private static bool IsPbrData(string name) => name.EndsWith(".etv-normal.bmp", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".etv-orm.bmp", StringComparison.OrdinalIgnoreCase);
-
-    private static IEnumerable<(string Name, string Opacity)> RequestsWithPbr(string directory, IEnumerable<PristonMaterial> materials)
-    {
-        var list = materials.ToArray();
-        var seen = new HashSet<(string, string)>();
-        foreach (var request in TextureRequests(list)) if (seen.Add(request)) yield return request;
-        foreach (var material in list)
-        {
-            if (PristonMaterialRuntimeFactory.PbrMaps(directory, material) is not { } maps) continue;
-            if (seen.Add((maps.Normal, string.Empty))) yield return (maps.Normal, string.Empty);
-            if (seen.Add((maps.Surface, string.Empty))) yield return (maps.Surface, string.Empty);
-        }
     }
 
     internal static IEnumerable<(string Name, string Opacity)> TextureRequests(IEnumerable<PristonMaterial> materials)
@@ -171,14 +171,14 @@ public sealed class PristonTextureLoader : IDisposable
 
     private async Task<PreparedTexture> DecodeAsync(string directory, string name, string opacity)
     {
-        await _decodeSlots.WaitAsync();
+        await DecodeSlots.WaitAsync();
         try
         {
             return await Task.Run(() => Prepare(directory, name, opacity));
         }
         finally
         {
-            _decodeSlots.Release();
+            DecodeSlots.Release();
         }
     }
 
@@ -210,8 +210,8 @@ public sealed class PristonTextureLoader : IDisposable
             prepared = Prepare(assetDirectory, textureName, opacityName);
         }
 
-        var texture = Upload(key, prepared, IsPbrData(textureName) ? SurfaceFormat.Color : _format);
-        _cache[key] = texture;
+        var texture = Upload(key, prepared, _format);
+        CacheTexture(key, texture);
         _preparing.TryRemove(key, out _);
         return texture;
     }
@@ -265,24 +265,47 @@ public sealed class PristonTextureLoader : IDisposable
 
         var prepared = PrepareUi(assetDirectory, textureName, colorKey);
         var texture = Upload(key, prepared, SurfaceFormat.Color);
-        _cache[key] = texture;
+        CacheTexture(key, texture);
         return texture;
+    }
+
+    private void CacheTexture(string key, Texture2D texture)
+    {
+        _cache[key] = texture;
+        if (ReferenceEquals(texture, _white))
+        {
+            _fallbackEntries++;
+        }
+        else
+        {
+            _residentTextureCount++;
+            _residentTextureBytes += EstimateBytes(texture);
+        }
     }
 
     private Texture2D Upload(string key, PreparedTexture prepared, SurfaceFormat format)
     {
-        if (prepared.Levels.Length == 0)
+        if (prepared.MipCount == 0)
         {
             return White;
         }
 
-        var texture = new Texture2D(_graphicsDevice, prepared.Width, prepared.Height, prepared.Levels.Length > 1, format) { Name = key };
+        var uploadFormat = prepared.AstcLevels is null ? format : _astcFormat;
+        var texture = new Texture2D(_graphicsDevice, prepared.Width, prepared.Height, prepared.MipCount > 1, uploadFormat) { Name = key };
         try
         {
-            for (var level = 0; level < prepared.Levels.Length; level++)
+            for (var level = 0; level < prepared.MipCount; level++)
             {
-                var pixels = prepared.Levels[level];
-                texture.SetData(level, null, pixels, 0, pixels.Length);
+                if (prepared.AstcLevels is not null)
+                {
+                    var blocks = prepared.AstcLevels[level];
+                    texture.SetData(level, null, blocks, 0, blocks.Length);
+                }
+                else
+                {
+                    var pixels = prepared.Levels[level];
+                    texture.SetData(level, null, pixels, 0, pixels.Length);
+                }
             }
         }
         catch
@@ -296,7 +319,7 @@ public sealed class PristonTextureLoader : IDisposable
 
     private PreparedTexture PrepareUi(string directory, string name, PristonUiColorKey colorKey)
     {
-        var path = ResolveTexturePath(directory, name);
+        var path = ResolvePath(directory, name);
         if (path.Length == 0)
         {
             _log.Warn($"UI texture '{name}' in '{directory}' is missing; using shared white fallback.");
@@ -316,24 +339,34 @@ public sealed class PristonTextureLoader : IDisposable
 
     private PreparedTexture Prepare(string directory, string name, string opacity)
     {
-        var path = ResolveTexturePath(directory, name);
+        var path = ResolvePath(directory, name);
         if (path.Length == 0)
         {
             _log.Warn($"Texture '{name}' in '{directory}' is missing; using shared white fallback.");
             return new PreparedTexture(0, 0, []);
         }
 
+        var cooked = _cooked?.TryRead(directory, path, opacity, SupportsAstc);
+        return cooked ?? PrepareSource(directory, path, opacity, _log);
+    }
+
+    private bool SupportsAstc(int width, int height, int mipCount)
+    {
+        return _graphicsDevice.SupportsCompressedTexture2D(_astcFormat, width, height, mipCount);
+    }
+
+    internal static PreparedTexture PrepareSource(string directory, string path, string opacity, IClientLog log)
+    {
         var image = ReadImage(path);
-        if (IsPbrData(name) && (!image.IsValid || image.Width > 2048 || image.Height > 2048)) throw new InvalidDataException("Invalid PBR data: " + path);
         if (!image.IsValid)
         {
-            _log.Warn($"Texture '{path}' is invalid; using shared white fallback.");
+            log.Warn($"Texture '{path}' is invalid; using shared white fallback.");
             return new PreparedTexture(0, 0, []);
         }
 
         if (!image.HasSourceAlpha && !string.IsNullOrWhiteSpace(opacity))
         {
-            var alphaPath = ResolveTexturePath(directory, opacity);
+            var alphaPath = ResolvePath(directory, opacity);
             var mask = alphaPath.Length > 0 && !string.Equals(path, alphaPath, StringComparison.OrdinalIgnoreCase) ? ReadImage(alphaPath) : null;
             if (mask is { IsValid: true } && PristonOpacityMask.Applies(path, alphaPath, image.Width, image.Height, mask.Width, mask.Height))
             {
@@ -347,28 +380,8 @@ public sealed class PristonTextureLoader : IDisposable
         }
 
         var cutout = PristonMaterialRuntimeFactory.IsCutOut(path, opacity);
-        var levels = IsPbrData(name) ? PristonMipChain.BuildData(image.Pixels, image.Width, image.Height) : PristonMipChain.Build(image.Pixels, image.Width, image.Height, cutout ? AlphaCutoffByte : (byte)0);
-        var width = image.Width;
-        var height = image.Height;
-
-        if (MobileGraphicsPolicy.LowMemory)
-        {
-            const int maximum = 256;
-            var firstLevel = 0;
-
-            while (Math.Max(width, height) > maximum
-                && firstLevel + 1 < levels.Length)
-            {
-                width = Math.Max(1, width / 2);
-                height = Math.Max(1, height / 2);
-                firstLevel++;
-            }
-
-            if (firstLevel > 0)
-                levels = levels[firstLevel..];
-        }
-
-        return new PreparedTexture(width, height, levels);
+        var levels = PristonMipChain.Build(image.Pixels, image.Width, image.Height, cutout ? AlphaCutoffByte : (byte)0);
+        return new PreparedTexture(image.Width, image.Height, levels);
     }
 
     private static DecodedPristonImage ReadImage(string path)
@@ -379,29 +392,6 @@ public sealed class PristonTextureLoader : IDisposable
     private static string CacheKey(string directory, string name, string opacity)
     {
         return Path.GetFullPath(directory).Replace('\\', '/') + "|" + name.Replace('\\', '/') + "|" + opacity.Replace('\\', '/');
-    }
-
-    internal string ResolveTexturePath(string directory, string name)
-    {
-        if (!_namedFallbackDirectories.TryGetValue(CacheKey(directory, name, string.Empty), out var fallbackDirectory))
-        {
-            _fallbackDirectories.TryGetValue(Path.GetFullPath(directory), out fallbackDirectory);
-        }
-
-        return ResolvePathWithFallback(directory, name, fallbackDirectory);
-    }
-
-    // The source model's folder always wins. Only the configured directory is tried next;
-    // never choose among unrelated same-named textures in other fields.
-    internal static string ResolvePathWithFallback(string directory, string name, string fallbackDirectory)
-    {
-        var found = ResolvePath(directory, name);
-        if (found.Length > 0 || string.IsNullOrWhiteSpace(fallbackDirectory))
-        {
-            return found;
-        }
-
-        return ResolvePath(fallbackDirectory, name);
     }
 
     // A texture a model names with another extension than the one shipped is looked for under these, in its own folder.
@@ -440,6 +430,9 @@ public sealed class PristonTextureLoader : IDisposable
         }
 
         _cache.Clear();
+        _residentTextureCount = 0;
+        _residentTextureBytes = 0;
+        _fallbackEntries = 0;
         _preparing.Clear();
         _white?.Dispose();
     }

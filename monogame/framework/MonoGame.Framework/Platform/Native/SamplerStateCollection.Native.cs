@@ -25,6 +25,18 @@ public sealed partial class SamplerStateCollection
         _dirty = int.MaxValue;
     }
 
+    // Etervale fork (issue 027): restore the default for disposed custom samplers.
+    internal void ReplaceDisposedSampler(SamplerState sampler)
+    {
+        for (int i = 0; i < _samplers.Length; i++)
+        {
+            if (ReferenceEquals(_samplers[i], sampler))
+            {
+                this[i] = SamplerState.LinearWrap;
+            }
+        }
+    }
+
     internal unsafe void PlatformSetSamplers(GraphicsDevice device)
     {
         if (_stage == ShaderStage.Vertex && !device.GraphicsCapabilities.SupportsVertexTextures)
@@ -43,13 +55,6 @@ public sealed partial class SamplerStateCollection
                 continue;
 
             var sampler = _actualSamplers[i];
-            // Etervale fork: a disposed custom sampler must not be recreated with no owning device.
-            // On the next dirty-slot application, restore the collection's normal default.
-            if (sampler != null && sampler.IsDisposed)
-            {
-                this[i] = SamplerState.LinearWrap;
-                sampler = _actualSamplers[i];
-            }
             if (sampler != null)
             {
                 var state = sampler.GetHandle(device);

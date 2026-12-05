@@ -1,60 +1,73 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0-android</TargetFramework>
-    <SupportedOSPlatformVersion>24</SupportedOSPlatformVersion>
-    <OutputType>Exe</OutputType>
-    <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
-    <Nullable>enable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <ApplicationId>com.etervale.game</ApplicationId>
+    <TargetFramework>net10.0-android36.0</TargetFramework>
+    <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
     <RuntimeIdentifier>android-arm64</RuntimeIdentifier>
-    <ApplicationVersion>73</ApplicationVersion>
-    <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
-    <!--
-      Enables trim analyzers and full trimming during Release mode.
-      To learn more, see: https://learn.microsoft.com/dotnet/core/deploying/trimming/trimming-options#trimming-granularity
-    -->
-    <TrimMode>full</TrimMode>
+    <OutputType>Exe</OutputType>
+    <ApplicationId>com.etervale.game</ApplicationId>
+    <ApplicationVersion>76</ApplicationVersion>
+    <ApplicationDisplayVersion>1.1-integration-launcher</ApplicationDisplayVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AndroidPackageFormats>apk</AndroidPackageFormats>
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
+    <EtervaleRuntime Condition="'$(EtervaleRuntime)' == ''">$(MSBuildThisFileDirectory)../../monogame/runtime/bin/android-arm64/libmgruntime.so</EtervaleRuntime>
+    <EtervaleLocalServer Condition="'$(EtervaleLocalServer)' == '' And '$(Configuration)' == 'Debug'">true</EtervaleLocalServer>
+    <EtervaleLocalServer Condition="'$(EtervaleLocalServer)' == ''">false</EtervaleLocalServer>
+    <EtervaleJavaBridge>$(MSBuildThisFileDirectory)../EtervaleSDL2Java/sdl2-android.jar</EtervaleJavaBridge>
   </PropertyGroup>
-
-  <!-- Codigo real do cliente 3D; programa Desktop e o builder de Content ficam fora do APK. -->
+  <PropertyGroup Condition="'$(EtervaleLocalServer)' == 'true'">
+    <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
+    <DefineConstants>$(DefineConstants);ETERVALE_LOCAL_SERVER</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <PublishTrimmed Condition="'$(EtervaleLocalServer)' == 'false'">true</PublishTrimmed>
+    <PublishTrimmed Condition="'$(EtervaleLocalServer)' == 'true'">false</PublishTrimmed>
+    <RunAOTCompilation Condition="'$(EtervaleLocalServer)' == 'true'">false</RunAOTCompilation>
+    <TrimMode Condition="'$(EtervaleLocalServer)' == 'false'">full</TrimMode>
+    <ILLinkTreatWarningsAsErrors>true</ILLinkTreatWarningsAsErrors>
+    <SuppressTrimAnalysisWarnings>false</SuppressTrimAnalysisWarnings>
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+    <JsonSerializerIsReflectionEnabledByDefault Condition="'$(EtervaleLocalServer)' == 'false'">false</JsonSerializerIsReflectionEnabledByDefault>
+    <JsonSerializerIsReflectionEnabledByDefault Condition="'$(EtervaleLocalServer)' == 'true'">true</JsonSerializerIsReflectionEnabledByDefault>
+  </PropertyGroup>
   <ItemGroup>
+    <RuntimeHostConfigurationOption Include="Etervale.Content.ReflectionReaders" Value="false" Trim="true" />
     <ProjectReference Include="../../Client/PristonTale.Gameplay/PristonTale.Gameplay.csproj" />
     <Compile Include="../../Client/PristonTale/Game1.cs" Link="Game/Game1.cs" />
-    <Compile Include="../../Client/PristonTale/Display/*.cs" Exclude="../../Client/PristonTale/Display/DisplayValidationProbe.cs" Link="Game/Display/%(Filename)%(Extension)" />
-  </ItemGroup>
-  <!-- ETERVALE_ANDROID_NATIVE_RUNTIME -->
-  <ItemGroup>
-    <AndroidNativeLibrary Include="../../monogame/runtime/bin/android-arm64/libmgruntime.so"
-                          Link="lib/arm64-v8a/libmgruntime.so" />
-  </ItemGroup>
-  <!-- ETERVALE_SDL2_JAVA_BRIDGE_V2 -->
-  <ItemGroup>
-    <AndroidLibrary Include="../EtervaleSDL2Java/sdl2-android.jar" Bind="false" />
-  </ItemGroup>
-  <!-- ETERVALE_ANDROID_CONTENT_V3 -->
-  <ItemGroup>
-    <!-- These are compiled DesktopVK .xnb files. Raw assets/ stay outside APK. -->
-    <AndroidAsset Include="ContentStaging/**/*.xnb"
+    <Compile Include="../../Client/PristonTale/Display/*.cs"
+             Exclude="../../Client/PristonTale/Display/DisplayValidationProbe.cs" Link="Game/Display/%(Filename)%(Extension)" />
+    <AndroidNativeLibrary Include="$(EtervaleRuntime)" Link="lib/arm64-v8a/libmgruntime.so" />
+    <AndroidLibrary Include="$(EtervaleJavaBridge)" Bind="false" />
+    <AndroidAsset Include="$(EtervaleContentRoot)/**/*.xnb" Condition="'$(EtervaleContentRoot)' != ''"
                   LogicalName="Content/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
-  <ItemGroup Condition="'$(Configuration)' == 'Debug' and '$(EtervaleValidationLayer)' != ''">
-    <AndroidNativeLibrary Include="$(EtervaleValidationLayer)"
-                          Link="lib/arm64-v8a/libVkLayer_khronos_validation.so" />
+  <!-- Remote-only packages use the validator without referencing persistence. -->
+  <ItemGroup Condition="'$(EtervaleLocalServer)' == 'false'">
+    <Compile Include="../../Persistence/PristonTale.Persistence.Abstractions/Accounts/AccountRegistration.cs" Link="AccountRegistration.cs" />
   </ItemGroup>
-
-  <ItemGroup>
+  <ItemGroup Condition="'$(EtervaleLocalServer)' == 'true'">
     <ProjectReference Include="../../Server/PristonTale.Server/PristonTale.Server.csproj" />
+    <!-- Keep the version-pinned native SQLite library; exclude the duplicate Android package. -->
+    <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3.android" Version="2.1.13" ExcludeAssets="all" PrivateAssets="all" />
   </ItemGroup>
-
-
-  <!-- Keep the pinned SQLite 3.53.3 native library.
-       Exclude the duplicate Android-specific native package. -->
-  <ItemGroup>
-    <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3.android"
-                      Version="2.1.13"
-                      ExcludeAssets="all"
-                      PrivateAssets="all" />
-  </ItemGroup>
-
+  <Target Name="RequireAndroidInputs" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(EtervaleLocalServer)' != 'true' And '$(EtervaleLocalServer)' != 'false'"
+           Text="EtervaleLocalServer must be true or false." />
+    <Error Condition="'$(Configuration)' == 'Release' And '$(EtervaleLocalServer)' == 'false'
+                      And ('$(PublishTrimmed)' != 'true' Or '$(ILLinkTreatWarningsAsErrors)' != 'true'
+                      Or '$(SuppressTrimAnalysisWarnings)' != 'false' Or '$(TrimmerSingleWarn)' != 'false')"
+           Text="Remote-only Android Release requires trimming and strict individual linker warnings." />
+    <Error Condition="'$(Configuration)' == 'Release' And '$(EtervaleLocalServer)' == 'false'
+                      And ('$(TrimMode)' != 'full' Or '$(JsonSerializerIsReflectionEnabledByDefault)' != 'false')"
+           Text="Remote-only Android Release requires full trimming and generated JSON contracts." />
+    <Error Condition="'$(Configuration)' == 'Release' And '$(EtervaleLocalServer)' == 'true'
+                      And ('$(PublishTrimmed)' != 'false' Or '$(RunAOTCompilation)' != 'false'
+                      Or '$(JsonSerializerIsReflectionEnabledByDefault)' != 'true')"
+           Text="Experimental local-server Release requires untrimmed managed code, no Mono AOT and reflection-based server JSON support." />
+    <Error Condition="!Exists('$(EtervaleRuntime)') Or !Exists('$(EtervaleJavaBridge)')"
+           Text="Build the Android native runtime and Java bridge first (Android/tools/build-native.sh or .ps1)." />
+    <Error Condition="'$(EtervaleContentRoot)' == '' Or !Exists('$(EtervaleContentRoot)/Fonts/UI.xnb')"
+           Text="Use Android/tools/build-apk.sh or .ps1 to compile current Content.mgcb before packaging." />
+  </Target>
 </Project>

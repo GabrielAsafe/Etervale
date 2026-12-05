@@ -17,7 +17,6 @@ public sealed class CharacterAppService
     private readonly CharacterClassRegistry _classes;
     private readonly WorldDataHolder _worldData;
     private readonly WorldCatalog _world;
-    private readonly CostumeCatalog _costumes;
 
     public CharacterAppService(
         ISessionRegistry sessions,
@@ -25,8 +24,7 @@ public sealed class CharacterAppService
         CharacterClassRegistry classes,
         WorldDataHolder worldData,
         WorldCatalog world,
-        Persistence.Abstractions.Clans.IClanRepository? clans = null,
-        CostumeCatalog? costumes = null)
+        Persistence.Abstractions.Clans.IClanRepository? clans = null)
     {
         _clans = clans;
         _sessions = sessions;
@@ -34,7 +32,6 @@ public sealed class CharacterAppService
         _classes = classes;
         _worldData = worldData;
         _world = world;
-        _costumes = costumes ?? CostumeCatalog.Empty;
     }
 
     public async Task<IReadOnlyList<CharacterSummary>> ListCharactersAsync(string sessionToken, CancellationToken ct = default)
@@ -135,28 +132,14 @@ public sealed class CharacterAppService
     // in; entering it is refused as an unsupported saved state.
     private CharacterSummary BuildSummary(CharacterRecord character)
     {
-        var (armorKey, weaponKey, offHandKey) = (string.Empty, string.Empty, string.Empty);
+        var (armorKey, weaponKey, offHandKey, costumeKey) = (string.Empty, string.Empty, string.Empty, string.Empty);
         try
         {
-            (armorKey, weaponKey, offHandKey) = VisualKeys(character);
+            (armorKey, weaponKey, offHandKey, costumeKey) = VisualKeys(character);
         }
         catch (Exception exception) when (exception is InvalidDataException or System.Text.Json.JsonException or ArgumentException)
         {
         }
-
-        var costumeKey = "";
-        try
-        {
-            var inventory = CharacterStateCodec.ReadInventory(character.Inventory);
-            var cosmetic = inventory.Items.FirstOrDefault(item => item.InstanceId != Guid.Empty
-                && item.InstanceId == inventory.CostumeItemId && !item.Slot.HasValue && item.Belt is null
-                && item.QuestBox is null && !item.Held);
-            if (cosmetic is not null && _worldData.Current.Items.TryGet(cosmetic.Code, out var definition)
-                && _costumes.Contains(definition.CatalogKey))
-                costumeKey = definition.CatalogKey;
-        }
-        catch (Exception exception) when (exception is InvalidDataException or System.Text.Json.JsonException
-            or ArgumentException or InvalidOperationException or KeyNotFoundException) { }
 
         var inVillage = _world.TryGetFieldByCode(character.FieldId, out var field) && field.State == FieldState.Village;
         return new CharacterSummary(
@@ -169,16 +152,19 @@ public sealed class CharacterAppService
             armorKey,
             weaponKey,
             offHandKey,
-            inVillage) { CostumeKey = costumeKey };
+            inVillage,
+            CostumeKey: costumeKey);
     }
 
-    private (string Armor, string Weapon, string OffHand) VisualKeys(CharacterRecord character)
+    private (string Armor, string Weapon, string OffHand, string Costume) VisualKeys(CharacterRecord character)
     {
         var equipment = CharacterStateCodec.ReadEquipment(character.Equipment);
         var occupiedSlots = new HashSet<EquipmentSlot>();
         var armorKey = string.Empty;
         var weaponKey = string.Empty;
         var offHandKey = string.Empty;
+        var costumeKey = string.Empty;
+        var costumeShown = equipment.CostumeShown;
 
         foreach (var saved in equipment.Items)
         {
@@ -198,15 +184,17 @@ public sealed class CharacterAppService
                 throw new InvalidDataException($"Character '{character.Name}' references unknown equipped item 0x{saved.Code:X8}.");
             }
 
-            if (!ItemEquipmentMetadata.Fits(definition.Kind, definition.EquipSlot, saved.Slot.Value))
+            var slot = CharacterStateCodec.SavedSlot(saved.Slot.Value, definition);
+            costumeShown |= slot != saved.Slot.Value;
+            if (!ItemEquipmentMetadata.Fits(definition.Kind, definition.EquipSlot, slot))
             {
                 throw new InvalidDataException($"Character '{character.Name}' has an item persisted in the wrong equipment slot.");
             }
 
-            AssignVisualKey(saved.Slot.Value, definition, ref armorKey, ref weaponKey, ref offHandKey);
+            AssignVisualKey(slot, definition, ref armorKey, ref weaponKey, ref offHandKey, ref costumeKey);
         }
 
-        return (armorKey, weaponKey, offHandKey);
+        return (armorKey, weaponKey, offHandKey, costumeShown ? costumeKey : string.Empty);
     }
 
     private static void AssignVisualKey(
@@ -214,9 +202,10 @@ public sealed class CharacterAppService
         ItemDefinition definition,
         ref string armorKey,
         ref string weaponKey,
-        ref string offHandKey)
+        ref string offHandKey,
+        ref string costumeKey)
     {
-        if (slot is EquipmentSlot.Armor or EquipmentSlot.Weapon or EquipmentSlot.OffHand &&
+        if (slot is EquipmentSlot.Armor or EquipmentSlot.Weapon or EquipmentSlot.OffHand or EquipmentSlot.Costume &&
             string.IsNullOrWhiteSpace(definition.CatalogKey))
         {
             throw new InvalidDataException($"Equipped item 0x{definition.Code:X8} has no visual catalog key.");
@@ -232,6 +221,9 @@ public sealed class CharacterAppService
                 break;
             case EquipmentSlot.OffHand:
                 offHandKey = definition.CatalogKey;
+                break;
+            case EquipmentSlot.Costume:
+                costumeKey = definition.CatalogKey;
                 break;
         }
     }

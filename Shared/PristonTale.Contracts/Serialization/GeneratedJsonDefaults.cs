@@ -4,9 +4,9 @@ using System.Text.Json.Serialization.Metadata;
 
 namespace PristonTale.Contracts.Serialization;
 
-// Source-generated construction of init-only records can replace missing initializers with CLR defaults.
-// Keep the original typed defaults and supplement only absent JSON members, recursively through authored objects.
-// All contracts are generated; no reflection-based serializer or dynamically constructed model is needed.
+// Authored init-only records have defaults that generated construction may replace with CLR defaults.
+// Supplement only absent members, recursively through explicitly registered authored objects and arrays.
+// All metadata comes from the source-generated context, not a reflection-based resolver.
 public sealed class GeneratedJsonDefaults
 {
     private sealed record Contract(Dictionary<string, Type> PropertyTypes, JsonProperty[] Defaults);
@@ -26,8 +26,7 @@ public sealed class GeneratedJsonDefaults
         }
     }
 
-    // Missing null, false and numeric zero already have the correct CLR value. Explicit JSON null/false/zero is
-    // never replaced, even where the authored default is different.
+    // Explicit null, false and zero are never replaced, even where an authored default differs.
     private static bool NeedsDefault(JsonElement value) => value.ValueKind switch
     {
         JsonValueKind.Null or JsonValueKind.False => false,

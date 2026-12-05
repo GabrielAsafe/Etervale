@@ -16,15 +16,6 @@ public sealed class AuthAppService
         _accounts = accounts;
     }
 
-    // Registration never grants a session or elevated permissions; normal login follows separately.
-    public async Task<LoginFailure> RegisterAsync(string account, string password, CancellationToken ct = default)
-    {
-        if (!AccountRegistration.IsValid(account, password)) return LoginFailure.BadCredentials;
-        if (await _accounts.FindByUserIdAsync(account, ct) is not null) return LoginFailure.LoginDenied;
-        await _accounts.CreateAsync(account, PasswordHasher.Hash(password), ct);
-        return LoginFailure.None;
-    }
-
     public async Task<LoginOutcome> LoginAsync(string account, string password, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(account) || string.IsNullOrEmpty(password))

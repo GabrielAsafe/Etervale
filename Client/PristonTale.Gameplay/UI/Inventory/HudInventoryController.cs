@@ -1,4 +1,3 @@
-using PristonTale.Gameplay.World.Remote;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
 using PristonTale.Gameplay.Screens.Framework;
@@ -136,10 +135,11 @@ public sealed class HudInventoryController(ScreenContext context, Func<Inventory
     // Whether the special item box shows over the bag (the bag's items hidden), and the bag's item count it closes on
     // when the bag gains an item, as the original closes it to show what was received.
     public bool QuestBoxShown { get; private set; }
-    // The costume page is a local UI choice; ownership/which item is worn stay server-authoritative.
-    public bool CostumePage { get; private set; }
-    public void ToggleCostumePage() => CostumePage = !CostumePage;
     private (long Revision, int Count) _bagCount = (-1, 0);
+
+    // Whether the costume page covers the weapon, armour and off-hand slots with the costume slot: the server's
+    // PlayerCharacter.CostumeShown, which also shows the worn costume on the character.
+    public bool CostumePage => _state?.CostumeShown == true;
 
     // A right click on a carried usable item (premium, travel and effect items).
     public Action<OwnedItemView> UseRequested { get; set; }
@@ -175,6 +175,15 @@ public sealed class HudInventoryController(ScreenContext context, Func<Inventory
 
     public void ToggleQuestBox() => QuestBoxShown = !QuestBoxShown;
 
+    public void ToggleCostumePage()
+    {
+        if (!_pendingOperation && _state is not null)
+        {
+            SendInventory(new InventoryCommand(Guid.NewGuid(), _state.InventoryRevision, InventoryAction.ShowCostume, Guid.Empty,
+                CostumePage ? 0 : 1, 0, default));
+        }
+    }
+
     public void CloseQuestBox() => QuestBoxShown = false;
 
     public void CarryAfter(Guid itemId, long revision)
@@ -183,12 +192,12 @@ public sealed class HudInventoryController(ScreenContext context, Func<Inventory
         _carryAt = revision;
     }
 
-    public void Update(OwnerState state, HudLayout layout, bool visible, KeyboardState keyboard, MouseState mouse, Point? origin = null)
+    public void Update(OwnerState state, HudLayout layout, bool visible, KeyboardState keyboard, MouseState mouse)
     {
         _state = state;
         _visible = visible;
         SoundArrival(state);
-        _origin = origin ?? HudInventoryLayout.Origin(layout);
+        _origin = visible ? HudInventoryLayout.PanelOrigin(layout) : HudInventoryLayout.Origin(layout);
         var completed = _completedOperation;
         if (completed is not null)
         {
@@ -255,13 +264,8 @@ public sealed class HudInventoryController(ScreenContext context, Func<Inventory
         }
 
         _hovered = visible && state is not null && _dragging == Guid.Empty
-            ? HudInventoryLayout.ItemAt(_origin, state.Items, layout.ToLogical(mouse.Position), QuestBoxShown)
+            ? HudInventoryLayout.ItemAt(_origin, state.Items, layout.ToLogical(mouse.Position), QuestBoxShown, CostumePage)
             : null;
-        if (_hovered is { Equipped: true } && CostumePage)
-        {
-            // Equipment underneath the costume overlay must not receive input.
-            _hovered = null;
-        }
         if (_hovered is not null && Hides(_hovered))
         {
             _hovered = null;
@@ -283,7 +287,7 @@ public sealed class HudInventoryController(ScreenContext context, Func<Inventory
 
             // The belt is on the bottom bar: its potions are drunk with a right click while the window is closed too.
             var pointer = layout.ToLogical(mouse.Position);
-            if (state is not null && !_pendingOperation && mouse.RightButton == ButtonState.Pressed && _previousMouse.RightButton == ButtonState.Released
+            if (!layout.Mobile && state is not null && !_pendingOperation && mouse.RightButton == ButtonState.Pressed && _previousMouse.RightButton == ButtonState.Released
                 && HudInventoryLayout.ItemAt(_origin, state.Items, pointer, QuestBoxShown) is { BeltBox: >= 0 } potion)
             {
                 Use(potion);
@@ -297,7 +301,8 @@ public sealed class HudInventoryController(ScreenContext context, Func<Inventory
     // next click sets it down where HudInventoryPlacement says, or takes it out of the bag above the window.
     private void UpdateInventoryInput(KeyboardState keyboard, MouseState mouse, Point pointer, bool clicked)
     {
-        // The side buttons take their clicks with an item on the cursor too, which is never set down on them.
+        // The side buttons and the costume page's take their clicks with an item on the cursor too, which is never set down
+        // on them.
         if (clicked)
         {
             if (HudInventoryLayout.CostumeButton(_origin).Contains(pointer))
@@ -305,6 +310,7 @@ public sealed class HudInventoryController(ScreenContext context, Func<Inventory
                 ToggleCostumePage();
                 return;
             }
+
             for (var side = 0; side < PlayerCharacter.Sides; side++)
             {
                 if (HudInventoryLayout.PageButton(_origin, side).Contains(pointer))
@@ -330,22 +336,6 @@ public sealed class HudInventoryController(ScreenContext context, Func<Inventory
             }
             else if (clicked)
             {
-                if (CostumePage && HudInventoryLayout.CostumeSlot(_origin).Contains(pointer))
-                {
-                    if (carried.InBag && carried.Count == 1 && CostumeItemPolicy.IsCosmetic(carried.CatalogKey))
-                    {
-                        var clearing = _state.CostumeItemId == carried.InstanceId;
-                        _dragging = Guid.Empty;
-                        SendInventory(new InventoryCommand(Guid.NewGuid(), _state.InventoryRevision,
-                            clearing ? InventoryAction.ClearCostume : InventoryAction.WearCostume,
-                            clearing ? Guid.Empty : carried.InstanceId, 0, 0, default));
-                    }
-                    else
-                    {
-                        Message = "This item cannot be worn as a costume.";
-                    }
-                    return;
-                }
                 SetDown(carried, pointer, keyboard.IsKeyDown(Keys.LeftShift) || keyboard.IsKeyDown(Keys.RightShift));
             }
 
@@ -371,17 +361,6 @@ public sealed class HudInventoryController(ScreenContext context, Func<Inventory
                 ShopRequested?.Invoke();
                 return;
             }
-        }
-
-        if (CostumePage && HudInventoryLayout.CostumeSlot(_origin).Contains(pointer))
-        {
-            var rightClick = mouse.RightButton == ButtonState.Pressed && _previousMouse.RightButton == ButtonState.Released;
-            if ((clicked || rightClick) && _state.CostumeItemId != Guid.Empty)
-            {
-                SendInventory(new InventoryCommand(Guid.NewGuid(), _state.InventoryRevision,
-                    InventoryAction.ClearCostume, Guid.Empty, 0, 0, default));
-            }
-            return;
         }
 
         var hovered = _hovered;
@@ -438,7 +417,7 @@ public sealed class HudInventoryController(ScreenContext context, Func<Inventory
             return;
         }
 
-        var placement = HudInventoryPlacement.Of(_origin, _state.Items, carried, pointer, HudInventoryPanel.Usable(carried, _state));
+        var placement = HudInventoryPlacement.Of(_origin, _state.Items, carried, pointer, HudInventoryPanel.Usable(carried, _state), CostumePage);
         if (placement.Belt >= 0 || carried.BeltBox >= 0)
         {
             SetDownPotion(carried, placement);
@@ -448,12 +427,6 @@ public sealed class HudInventoryController(ScreenContext context, Func<Inventory
         switch (placement.Kind)
         {
             case HudPlacementKind.Fits or HudPlacementKind.Exchange when placement.Slot is { } slot:
-                // Hopy cannot be worn as an ordinary armour by dragging it onto that slot.
-                if (CostumeItemPolicy.IsCosmetic(carried.CatalogKey))
-                {
-                    Message = "Use the costume button and slot to wear Hopy.";
-                    break;
-                }
                 Send(InventoryAction.Equip, carried, 0, 0, slot, placement.Covered);
                 break;
             case HudPlacementKind.Fits when placement.Anchor == carried.Anchor:
@@ -705,32 +678,6 @@ public sealed class HudInventoryController(ScreenContext context, Func<Inventory
     // Right click: a usable item is used, a potion drunk, and an item worn or taken off.
     private void Use(OwnedItemView item)
     {
-        // Hopy is exclusively cosmetic even if the optional visual catalog is missing.
-        if (item.InBag && CostumeCatalog.IsExclusiveCosmeticKey(item.CatalogKey))
-        {
-            var clearing = _state.CostumeItemId == item.InstanceId;
-            SendInventory(new InventoryCommand(Guid.NewGuid(), _state.InventoryRevision,
-                clearing ? InventoryAction.ClearCostume : InventoryAction.WearCostume,
-                clearing ? Guid.Empty : item.InstanceId, 0, 0, default));
-            return;
-        }
-
-        if (item.InBag && (EquipmentVisuals.IsCostume(item.CatalogKey)
-            || string.Equals(item.CatalogKey, "CA547", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(item.CatalogKey, "CA647", StringComparison.OrdinalIgnoreCase)))
-        {
-            if (!EquipmentVisuals.IsCostume(item.CatalogKey))
-            {
-                Message = "Costume model is not configured. The original armour was not changed.";
-                return;
-            }
-            var clearing = _state.CostumeItemId == item.InstanceId;
-            SendInventory(new InventoryCommand(Guid.NewGuid(), _state.InventoryRevision,
-                clearing ? InventoryAction.ClearCostume : InventoryAction.WearCostume,
-                clearing ? Guid.Empty : item.InstanceId, 0, 0, default));
-            return;
-        }
-
         if (!item.Equipped && QuestItemUse?.Invoke(item) == true)
         {
             return;
@@ -760,25 +707,37 @@ public sealed class HudInventoryController(ScreenContext context, Func<Inventory
     {
         _pendingOperation = true;
         _carryOnSuccess = carryOnSuccess;
+        var item = OwnedItemView.Find(_state.Items, command.ItemId);
         _pendingSound = command.Action switch
         {
             InventoryAction.ConsumePotion or InventoryAction.SwitchBagPage => null,
             InventoryAction.DropGold => ItemCodes.GoldKey,
-            _ => OwnedItemView.Find(_state.Items, command.ItemId)?.CatalogKey
+            _ => item?.CatalogKey
         };
-        _ = CompleteInventoryAsync(command);
+        _ = CompleteInventoryAsync(command, item, CostumePage);
     }
 
-    private async Task CompleteInventoryAsync(InventoryCommand command)
+    private async Task CompleteInventoryAsync(InventoryCommand command, OwnedItemView item, bool costumePage)
     {
+        InventoryOutcome result;
         try
         {
-            _completedOperation = await _applyInventory(command).ConfigureAwait(false);
+            result = await _applyInventory(command).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
-            _context.Log.Error("inventory operation failed", exception);
             _completedOperation = new InventoryOutcome(false, 0, GameText.None);
+            _context?.Log.Error("inventory operation failed", exception);
+            return;
+        }
+
+        // Publish the reply before diagnostics so logging cannot leave a command pending or replace its outcome.
+        _completedOperation = result;
+        if (!result.Ok && _context?.PlatformInput is not null)
+        {
+            _context.Log.Warn($"[Inventory] refused action={command.Action} expectedRevision={command.ExpectedRevision} replyRevision={result.Revision}"
+                + $" slot={command.Slot} destination={command.Destination} message={result.Message.Id}"
+                + $" itemKind={item?.Kind} catalog={item?.CatalogKey} costumePage={costumePage}");
         }
     }
 

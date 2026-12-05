@@ -171,14 +171,20 @@ public sealed record VfxDefinition
     public VfxChildDefinition[] Children { get; init; } = [];
     public VfxPartDefinition[] Parts { get; init; } = [];
 
-    public static readonly JsonSerializerOptions Json = new()
+    // Open-ended serialization is used by the desktop authoring tools, not by the runtime reader.
+    public static JsonSerializerOptions Json => ToolJson.Options;
+
+    private static class ToolJson
     {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        ReadCommentHandling = JsonCommentHandling.Skip,
-        AllowTrailingCommas = true,
-        Converters = { new JsonStringEnumConverter() },
-        WriteIndented = true
-    };
+        internal static readonly JsonSerializerOptions Options = new()
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            ReadCommentHandling = JsonCommentHandling.Skip,
+            AllowTrailingCommas = true,
+            Converters = { new JsonStringEnumConverter() },
+            WriteIndented = true
+        };
+    }
 
     private static class RuntimeJson
     {

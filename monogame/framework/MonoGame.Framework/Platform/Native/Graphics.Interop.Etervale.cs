@@ -19,7 +19,7 @@ internal static unsafe partial class MGG
     /// The interface version of monogame/runtime this framework is written for (MGVK_ETERVALE_RUNTIME_VERSION in
     /// MGG_Vulkan.cpp). Both change together, with every change of an exported function.
     /// </summary>
-    internal const int EtervaleRuntimeVersion = 10;
+    internal const int EtervaleRuntimeVersion = 13;
 
     [DllImport(MGP.MonoGameNativeDLL, EntryPoint = "MGG_Etervale_RuntimeVersion", ExactSpelling = true)]
     private static extern int Etervale_RuntimeVersion();
@@ -52,10 +52,6 @@ internal static unsafe partial class MGG
 
     #endregion
 
-    [DllImport(MGP.MonoGameNativeDLL, EntryPoint = "MGG_Etervale_RenderTargetSamples", ExactSpelling = true)]
-    public static extern int Etervale_RenderTargetSamples(MGG_GraphicsDevice* device, SurfaceFormat format, DepthFormat depthFormat,
-        int width, int height, int mipmaps, int slices, int requested);
-
     #region In-place uploads (Etervale fork, issue 013)
 
     /// <summary>
@@ -74,9 +70,13 @@ internal static unsafe partial class MGG
 
     #endregion
 
-    // Etervale fork: query the joint colour/depth sample-count support for a 2D render target.
+    // Etervale fork (issue 023): multisample support for the colour and depth attachments.
     [DllImport(MGP.MonoGameNativeDLL, EntryPoint = "MGG_GraphicsDevice_GetRenderTarget2DMultiSampleCount", ExactSpelling = true)]
     internal static extern int GraphicsDevice_GetRenderTarget2DMultiSampleCount(MGG_GraphicsDevice* device, SurfaceFormat color, DepthFormat depth, int requested);
+
+    // Etervale fork (issue 038): sampled compressed texture support for the requested image.
+    [DllImport(MGP.MonoGameNativeDLL, EntryPoint = "MGG_GraphicsDevice_SupportsCompressedTexture2D", ExactSpelling = true)]
+    internal static extern byte GraphicsDevice_SupportsCompressedTexture2D(MGG_GraphicsDevice* device, SurfaceFormat format, int width, int height, int mipmaps, int slices);
 
     #region GPU timestamps (issue 004)
 

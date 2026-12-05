@@ -1,5 +1,3 @@
-#nullable enable
-using System.Diagnostics.CodeAnalysis;
 using System;
 using System.Diagnostics;
 using System.Threading;
@@ -24,8 +22,7 @@ internal sealed class PresentationController
     private readonly GraphicsDeviceManager _graphics;
     private readonly GameWindow _window;
     private readonly FramePacer _pacer = new();
-    private ClientSettings? _applied;
-    private ClientSettings Applied => _applied ?? throw new InvalidOperationException("Display settings are not applied.");
+    private ClientSettings _applied;
     private ClientSettings _accepted;
     private long _confirmationDeadline;
     // The last position of the window while windowed and not maximized: the one it is restored to.
@@ -38,7 +35,11 @@ internal sealed class PresentationController
         _graphics = graphics;
         _window = window;
         _display = new DisplayController(graphics, window, ConsoleClientLog.Instance);
-        DisplayController.DescribeOptions(shared);
+        if (!shared.SurfaceOwnedDisplay)
+        {
+            DisplayController.DescribeOptions(shared);
+        }
+
         // The saved display was confirmed when it was chosen, so it applies without asking again; a failing first apply
         // falls back to the defaults (Apply).
         _accepted = shared.Requested;
@@ -52,12 +53,8 @@ internal sealed class PresentationController
         if (requested != _applied && !_shared.AwaitingConfirmation)
         {
             requested = requested.Validate(ConsoleClientLog.Instance);
-            if (OperatingSystem.IsAndroid() && !RegressionOverrideActive)
-            {
-                requested = MobileGraphicsPolicy.Apply(requested);
-            }
             _shared.Requested = requested;
-            var preview = !requested.HasSameDisplay(Applied);
+            var preview = _shared.NeedsDisplayConfirmation(_applied, requested);
             Apply(requested);
             if (preview && _applied == requested)
             {
@@ -102,7 +99,16 @@ internal sealed class PresentationController
     // Every frame: a manual resize becomes the windowed size; a maximized window keeps the size it is restored to.
     public void CaptureWindowSize(int width, int height)
     {
-        if (OperatingSystem.IsAndroid()) return;
+        if (_shared.SurfaceOwnedDisplay)
+        {
+            if (_applied is not null)
+            {
+                DescribeSurface(width, height, _applied.MultiSampleCount);
+            }
+
+            return;
+        }
+
         if (_applied is null || _applied.WindowMode != WindowMode.Windowed || _window.IsMaximized)
         {
             return;
@@ -128,8 +134,7 @@ internal sealed class PresentationController
     // restores them).
     public void CaptureWindowPlacement()
     {
-        if (OperatingSystem.IsAndroid()) return;
-        if (_applied is null || _shared.AwaitingConfirmation || _applied.WindowMode != WindowMode.Windowed || _shared.Requested != _applied)
+        if (_shared.SurfaceOwnedDisplay || _applied is null || _shared.AwaitingConfirmation || _applied.WindowMode != WindowMode.Windowed || _shared.Requested != _applied)
         {
             return;
         }
@@ -150,7 +155,7 @@ internal sealed class PresentationController
     public long Pace(bool active)
     {
         var started = Stopwatch.GetTimestamp();
-        var deadline = _pacer.Schedule(started, Stopwatch.Frequency, Applied.FrameLimit(active));
+        var deadline = _pacer.Schedule(started, Stopwatch.Frequency, _applied.FrameLimit(active));
         var now = started;
         while (now < deadline)
         {
@@ -164,15 +169,39 @@ internal sealed class PresentationController
 
     public Task CompleteAsync() => _store.CompleteAsync();
 
-    [MemberNotNull(nameof(_applied))]
+    private void DescribeSurface(int width, int height, int samples)
+    {
+        if (width <= 0 || height <= 0 || (_shared.Desktop.Width == width && _shared.Desktop.Height == height && _applied?.MultiSampleCount == samples))
+        {
+            return;
+        }
+
+        _shared.Desktop = new DisplayModeOption(0, width, height, 0);
+        _shared.EffectiveDisplay = $"{width}x{height}, scene MSAA {samples}x requested";
+    }
+
+    private void ApplyDisplay(ClientSettings settings)
+    {
+        if (_shared.SurfaceOwnedDisplay)
+        {
+            _display.ApplySurface(settings);
+            var parameters = _graphics.GraphicsDevice.PresentationParameters;
+            DescribeSurface(parameters.BackBufferWidth, parameters.BackBufferHeight, settings.MultiSampleCount);
+        }
+        else
+        {
+            _shared.EffectiveDisplay = _display.Apply(settings);
+        }
+    }
+
     private void Apply(ClientSettings settings)
     {
         _shared.Requested = settings;
         try
         {
-            if (_applied is null || !settings.HasSameDisplay(_applied))
+            if (_shared.SurfaceOwnedDisplay || _applied is null || !settings.HasSameDisplay(_applied))
             {
-                _shared.EffectiveDisplay = _display.Apply(settings);
+                ApplyDisplay(settings);
             }
             else if (settings.VerticalSync != _applied.VerticalSync)
             {
@@ -188,40 +217,20 @@ internal sealed class PresentationController
         {
             ConsoleClientLog.Instance.Error("[Display] Requested configuration failed; restoring the accepted settings.", exception);
             var fallback = _applied is null ? new ClientSettings() : _accepted;
-            if (OperatingSystem.IsAndroid() && !RegressionOverrideActive)
-            {
-                fallback = MobileGraphicsPolicy.Apply(fallback);
-            }
             // PreparingDeviceSettings reads Requested, so rollback must publish it before ApplyChanges.
             _shared.Requested = fallback;
-            _shared.EffectiveDisplay = _display.Apply(fallback);
+            ApplyDisplay(fallback);
             _shared.ApplyRendering(fallback);
             _shared.Message = exception.Message;
             _applied = fallback;
         }
     }
 
-    private static bool RegressionOverrideActive
-    {
-        get
-        {
-#if DEBUG
-            return OperatingSystem.IsAndroid() && PristonTale.Gameplay.Screens.Framework.AndroidRegressionSession.Active
-                && PristonTale.Gameplay.Screens.Framework.AndroidRegressionSession.Scenario != "rotation";
-#else
-            return false;
-#endif
-        }
-    }
-
     private void Accept()
     {
-        _accepted = Applied;
-        _shared.Requested = _accepted;
+        _accepted = _applied;
+        _shared.Requested = _applied;
         _shared.AwaitingConfirmation = false;
-        if (!RegressionOverrideActive)
-        {
-            _store.QueueSave(_accepted);
-        }
+        _store.QueueSave(_accepted);
     }
 }

@@ -105,31 +105,27 @@ public static class AssetFiles
             return null;
         }
 
-        // ETERVALE_ANDROID_ASSETS_V4: do not enumerate inaccessible directories
-        // (such as another app's /data/user/0 directory). Missing assets should
-        // be reported as not found, not as UnauthorizedAccessException.
+        // An exact child may be accessible even when listing its parent is forbidden (Android app storage).
+        // A directory can also disappear or be hidden by the platform between Exists and enumeration.
+        // Neither case supplies discoverable alternative spellings; let the caller try other branches.
+        string[] entries;
         try
         {
-            foreach (var entry in Directory.EnumerateFileSystemEntries(current).Order(StringComparer.Ordinal))
+            entries = Directory.GetFileSystemEntries(current);
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+
+        Array.Sort(entries, StringComparer.Ordinal);
+        foreach (var entry in entries)
+        {
+            if (entry != direct && string.Equals(Path.GetFileName(entry), parts[index], StringComparison.OrdinalIgnoreCase)
+                && Walk(entry, parts, index + 1) is { } found)
             {
-                if (entry != direct && string.Equals(Path.GetFileName(entry), parts[index], StringComparison.OrdinalIgnoreCase)
-                    && Walk(entry, parts, index + 1) is { } found)
-                {
-                    return found;
-                }
+                return found;
             }
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return null;
-        }
-        catch (IOException)
-        {
-            return null;
-        }
-        catch (System.Security.SecurityException)
-        {
-            return null;
         }
 
         return null;

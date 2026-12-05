@@ -98,6 +98,7 @@ Kinds: 0 server, 1 whisper, 2 system, 3 notice, 4 party, 5 clan, 6 trade, 9 assi
   trade (200,255,255), assistant (200,128,128), players (255,255,192).
 - Enter opens the input or sends; Escape closes the window before anything else; Up and Down recall the last 16
   commands (by first word). The input holds 78 characters. Typing suppresses the HUD and movement keys.
+  The mobile Send button or Enter submits and releases text focus, hiding the soft keyboard; Cancel closes the input.
 - On the All tab a line is spoken; on the Clan and Trade tabs it is prefixed `/CLAN> ` or `/TRADE> `; on the Party tab,
   or with a leading `@`, it goes as party chat. After a whisper the input keeps `/:name ` for the next line. The classic
   routing marks `~/` (every server) and `` `/ `` (the data server) are dropped before a command is sent, and the server
@@ -141,7 +142,7 @@ Commands match by exact, case-sensitive prefix in table order. Levels:
 | Moderator | `/field`, `/player_location` |
 | Operator | `/get_money`, `/AgingSetting` |
 | Administrator | `/easy_castle` |
-| Administrator | `/init_premiumitem`, `/@get_perf`, `/@get`, `/@put_perf`, `/@put`, `/GiveMeExp!`, `/expup`, `/GiveMeMoney!`, `/unlocktier`, `/reload_settings`, `/setting`, `/set_absorb` |
+| Administrator | `/init_premiumitem`, `/@get_perf`, `/@get`, `/@put_perf`, `/@put`, `/GiveMeExp!`, `/expup`, `/GiveMeMoney!`, `/reload_settings`, `/setting`, `/set_absorb` |
 
 - Information: local time, boss minute, the issuer's force orb and premium timers, gold spent per sink, carried potions,
   connection packet counts, players and monsters, a player by entity id, account or name, damage range, session.
@@ -172,9 +173,6 @@ Commands match by exact, case-sensitive prefix in table order. Levels:
   the fountain's minute, `/set_castle_tax` makes the next tax and the chosen clan skill take effect now,
   `/easy_castle` leaves every standing defender of the running siege one life.
 - Experience: `/GiveMeExp! level` raises to a level, `/expup n` adds n points as a monster's award would.
-- Class tier (Administrator only): `/unlocktier [1..5]` uses visible tier numbers; a requested tier
-  raises the level to its range end when necessary and learns eligible skills at rank 1. Without an
-  argument, the tier is inferred from the current level. See [GM tier testing](GM_TIER_TESTING.md).
 - `server.test` or `server.debug` (settings table) lower `/GiveMeExp!`, `/expup` and `/GiveMeMoney!` to Guide; on a debug
   server `/` and an item code drops that item; `gm.potion_monitor` (default on) enables `/get_potion`.
 - `/reload_settings` reads the settings table at once and lists the refused values; `/setting name` shows a row and its

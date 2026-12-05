@@ -24,7 +24,6 @@ where to look. Setup, build and run commands are in the root [README.md](../READ
 | [skills.md](skills.md) | Skill system end to end: class skill data, server resolution, opcodes, client skill UI and VFX hooks |
 | [quests.md](quests.md) | Quests end to end: quest families, rank-ups and the class tier, server authority, arena duels, quest UI |
 | [special-items.md](special-items.md) | Usable items end to end: premium timers, pets, travel items, scrolls, force orbs, firecrackers, item HUD |
-| [costumes.md](costumes.md) | Cosmetic wardrobe, gender policy, body mappings and inventory presentation |
 | [chat-and-gm.md](chat-and-gm.md) | Chat end to end: window, bubbles, routing, whispers, notices; game-master levels, commands and audit |
 | [application.md](application.md) | `Shared/PristonTale.Application`: use cases, sessions, `WorldServer`, tick, transactions, NPC services |
 | [server.md](server.md) | `Server/PristonTale.Server`: startup, hosted services, TCP edge, settings |
@@ -32,8 +31,8 @@ where to look. Setup, build and run commands are in the root [README.md](../READ
 | [persistence.md](persistence.md) | Repositories, migrations, schema, SQLite and PostgreSQL providers |
 | [world-import.md](world-import.md) | `tools/PristonTale.WorldImport`: authored data formats, parsers, catalog import, verify |
 | [client.md](client.md) | Client app, screens, game scene, HUD and windows, remote actors, audio, client networking |
+| [android.md](android.md) | Android native runtime, SDL Java, managed packaging and build validation |
 | [rendering.md](rendering.md) | `Client/PristonTale.Engine3D`: original formats, renderer passes, lighting, shadows, post-processing |
-| [modern-forest.md](modern-forest.md) | Experimental 99-tree visual overlay for fore-1, staging and rollback |
 | [shaders.md](shaders.md) | Shader library under `Client/PristonTale/Content/Shaders` |
 | [effects.md](effects.md) | `Client/PristonTale.Effects` and the VFX JSON format |
 | [client-settings.md](client-settings.md) | Every `client-settings.json` field, presets and validation |
@@ -85,3 +84,7 @@ The MonoGame fork documents itself in [monogame/README.md](../monogame/README.md
 - Name code by repository-relative path and type or member name, not by line number.
 - Never cite the original source; describe original behavior and formats in Etervale's own terms (see AGENTS.md).
 - Keep each fact in one doc and link to it from the others.
+
+## Research records
+
+- [Android ASTC baseline and future research (2026-12-05)](research/astc-android-baseline.md).

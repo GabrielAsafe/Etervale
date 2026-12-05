@@ -13,7 +13,5 @@ public sealed record CharacterSummary(
     string WeaponKey = "",
     string OffHandKey = "",
     bool InVillage = true,
-    string ClanName = "")
-{
-    public string CostumeKey { get; init; } = "";
-}
+    string ClanName = "",
+    string CostumeKey = "");

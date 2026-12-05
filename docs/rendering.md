@@ -4,9 +4,6 @@
 client collision queries, the HDR renderer (scene, lighting, shadows, sky, post chain) and its diagnostics. Shader
 sources are in [shaders.md](shaders.md); option fields in [client-settings.md](client-settings.md).
 
-The client uses the pinned SharpGLTF.Core source in `ThirdParty/SharpGLTF.Core` for glTF models. Its unknown-extension
-JSON uses the DOM's parser directly, without rooting unrelated reflection-based JSON APIs. See that directory's README.
-
 ## Read this when
 
 - Changing pass order, a render target, the light model, exposure, shadows, fog, IBL, SSR, volumetric light or AA.
@@ -58,6 +55,11 @@ JSON uses the DOM's parser directly, without rooting unrelated reflection-based 
 
 ## MonoGame fork
 
+The Native fork can query BC and ASTC 4x4 sampled-image support via `GraphicsDevice.SupportsCompressedTexture2D`.
+The query includes the requested dimensions, levels, layers, enabled feature and sampled/transfer image usage.
+ASTC 4x4 linear and sRGB are separate formats; see [issue 038](../monogame/issues/038-compressed-texture-support.md).
+The material cooker and game loader still use lossless RGBA8 DDS; compressed assets are not enabled by this API alone.
+
 The client runs MonoGame's Native platform on Vulkan through the fork in `monogame/` (framework from source, native
 runtime `mgruntime`, SM 6 effect processor); see [monogame/README.md](../monogame/README.md). Engine3D references
 `monogame/framework/MonoGame.Framework/MonoGame.Framework.Native.csproj`. Engine3D relies on fork features: compute
@@ -88,15 +90,25 @@ float targets. Display limits of the platform (primary monitor only, desktop ref
 
 ## Original and glTF formats
 
+The engine builds [SharpGLTF.Core 1.0.7](../ThirdParty/SharpGLTF.Core/README.md) from source so the same glTF reader
+works with desktop and Android full trimming. Unknown JSON extensions keep their DOM; KTX2 headers use explicit
+little-endian fields and validation diagnostics use the typed schema indexes. The desktop exporter continues to
+reference SharpGLTF.Toolkit 1.0.7; the Core assembly retains its public strong-name identity.
+
 Described in Etervale's terms; the readers of the original formats keep every field, including padding, for round-trip
 checks.
+
+Some shipped models, skeletons, model infos, descriptors and textures keep every byte XOR 0x82 (`AssetMask`); each
+reader unmasks a file whose own opening reads only through the mask: an SMD or SMB its `SMD ` signature, a model info
+its zero padding, a descriptor its comment, command or blank, a BMP its `BM`, a JPEG or PNG its marker, a TGA no colour
+map and a true-colour or run-length type. The stage collision reader does the same.
 
 | Format | Reader | Contents and conventions |
 |---|---|---|
 | Stage `.smd` | `PristonSmdReader.ReadStage` | Header string `SMD Stage data Ver 0.72` (also 0.73), material group, vertices (fixed-point position, BGRA 16-bit colour = authored light), faces (three indices, material, texture-link pointer), texture links (per-corner UVs, chained for extra layers), lights (28-byte records: type flags, position, range, colour), the area index, a source trailer. Positions convert as (x, y, -z). |
 | Model `.smd`, skeleton `.smb` | `PristonSmdReader.ReadModel` | Header `SMD Model data Ver 0.62` or a binary model layout; objects with parent names, base transform, rotation/position/scale keys and frame ranges; physique bone per vertex. Positions convert as (x, z, -y). |
-| Model info `.inx` | `PristonInxReader`, `PristonInxWriter` | Mesh, motion and sub-model file names, high/default/low LOD object groups, 512 motion entries of 172 bytes, talk and NPC motions; two layouts differ only in the item-code list width (written with short codes, names in CP949). Keywords from the path hash of the file's own path under the assets root (and the linked model's `.inx`) protect the model and, with character motions and no talk motions, each motion's start and end frame. Without a motion file a model plays the motions of the model it links to (`LinkFile`). |
-| Model descriptor `.ini`, `.inf` | `PristonModelText` | CP949 text the model info is compiled from (some shipped ones keep every byte XOR 0x82). Words split by spaces and tabs (a quoted word to its closing quote), lines of at most 511 bytes. `*모양파일` model, `*동작파일` motion file, `*보조동작파일` sub model, `*파일연결` linked model, `*표정파일`/`*표정파일연결` talk motions, each stored with the descriptor's directory; `*정밀모양`/`*보통모양`/`*저질모양` LOD names; `*동작모음` (and `*표정모음`) adds a motion file, the motions after it playing from it (`MotionFrame`; a glTF file may name a clip after it, its index + 1). Any other command naming 동작 is a motion: start, end, up to four events (ticks from the start), then 반복 (loops) or a key character, then a chance `(n)` (lost when it follows the frames directly); its state from the words of its name, a death ending 8 frames early; `*착용무기` (모두, 없음, item categories), `*적용직업`, `*해당위치` (마을, 필드) and `*적용기술` restrict the motion before them. A command naming 표정 is a talk motion. The idle and talk chances fill the 100-slot selection tables, the largest taking the rest. Every descriptor of the game's characters reads as its shipped `.inx` (ModelTextTests) but three edited after it. |
+| Model info `.inx` | `PristonInxReader`, `PristonInxWriter` | Mesh, motion and sub-model file names, high/default/low LOD object groups, 512 motion entries of 172 bytes, talk and NPC motions; two layouts differ only in the item-code list width (written with short codes, names in CP949). Keywords from the path hash of the file's own path under the assets root (`PristonModelPaths.AssetPath`: from the given root, else from the path's `assets` folder; and the linked model's `.inx`) protect the model and, with character motions and no talk motions, each motion's start and end frame. Without a motion file a model plays the motions of the model it links to (`LinkFile`). |
+| Model descriptor `.ini`, `.inf` | `PristonModelText` | CP949 text the model info is compiled from. Words split by spaces and tabs (a quoted word to its closing quote), lines of at most 511 bytes. `*모양파일` model, `*동작파일` motion file, `*보조동작파일` sub model, `*파일연결` linked model, `*표정파일`/`*표정파일연결` talk motions, each stored with the descriptor's directory; `*정밀모양`/`*보통모양`/`*저질모양` LOD names; `*동작모음` (and `*표정모음`) adds a motion file, the motions after it playing from it (`MotionFrame`; a glTF file may name a clip after it, its index + 1, read from the file's JSON alone, `GltfModelReader.ClipNames`). Any other command naming 동작 is a motion: start, end, up to four events (ticks from the start), then 반복 (loops) or a key character, then a chance `(n)` (lost when it follows the frames directly); its state from the words of its name, a death ending 8 frames early; `*착용무기` (모두, 없음, item categories), `*적용직업`, `*해당위치` (마을, 필드) and `*적용기술` restrict the motion before them. A command naming 표정 is a talk motion. The idle and talk chances fill the 100-slot selection tables, the largest taking the rest. Every descriptor of the game's characters reads as its shipped `.inx` (ModelTextTests) but three edited after it. |
 | Camera path `.cam` | `PristonCameraPath.ReadCam` | Position and rotation keys of the opening cinematic, 160 ticks per frame. |
 | Textures `.bmp`, `.tga`, `.jpg` | `PristonImageDecoder` | BMP (always opaque; a variant stores its first 14 header bytes with i*i added to byte i), TGA (alpha; true colour stored or run-length, plain or with the same masked header over 18 bytes), others through StbImageSharp; a missing extension is retried as `.bmp`, `.tga`, `.jpg`, `.jpeg`. |
 | glTF `.glb`, `.gltf` | `GltfModelReader.Read` | Read in glTF space (right-handed, +Y up, metres); the `.gltf`'s external buffers and images are found through `AssetFiles`. The node hierarchy at rest (a sheared node matrix is refused); the triangle primitives of the default scene (strips and fans unrolled) with position, normal, tangent (w the bitangent sign), two UV sets, linear colour and four joints and weights (the four largest of `JOINTS_0`/`JOINTS_1`, summing 1; an unweighted vertex follows its first joint); a skinned primitive's vertices are in its skin's bind space, a rigid one's in its node's. Skins as joint nodes and inverse binds (identity when the file has none). `Bounds` is the extent drawn at rest. Animations keep translation, rotation and scale channels with their keys (step, linear, or cubic spline with in and out tangents per second). Materials: alpha mode and cutoff (masked only), double-sided, unlit, base colour, metallic-roughness (G roughness, B metallic), normal and scale, occlusion (R) and strength, emissive and strength (`KHR_materials_emissive_strength`), clearcoat with its roughness and normal, sheen colour and roughness, diffuse transmission and colour; spec-gloss materials take their diffuse as base colour, unmetallic, roughness 1 - glossiness. Each texture keeps its UV set (0 or 1; more is refused), wraps and `KHR_texture_transform`, and its PNG or JPEG image (the fallback when an extension put WebP, KTX2 or DDS first; none is refused). Images stay encoded. A primitive without normals takes flat ones and drops its tangents, as glTF requires; missing tangents stay zero. SharpGLTF's validation is skipped (exporters write cosmetic faults it refuses); data that would read out of range (an index past the vertices, an attribute shorter than the positions, a joint past the skin) is refused. Not read: morph targets and default weights, sampler filters, `EXT_mesh_gpu_instancing`, `KHR_materials_transmission`, `volume`, `ior`, `specular`, `anisotropy`, `iridescence`; Draco and meshopt compressed files do not load. |
@@ -189,16 +201,16 @@ checks.
 | 4 | `LampShadows` | shadows on, lamps lit, rows to redraw | Cube faces of new lamp rows and one other row in turn. |
 | 5 | `SkyCapture` | fog on, sky visible, sky changed | Four 32-px tiles of the dome for the fog colour. |
 | 6 | `Environment` | IBL on, every 250 ms | Six dome faces, SH irradiance, octahedral map, prefiltered atlas. |
-| 7 | `Sky` | always | Dome layers into the sky target (display-referred sRGB codes), then `SkyComposite` fills every scene target. |
-| 8 | `Prepass` | no MSAA, not `Overdraw`; preference on, TAA, development view or configured depth effect | Depth, linear depth, normals (smoothness in alpha), motion of opaque surfaces and cut-outs. |
+| 7 | `Sky` | always | Dome layers into the sky target (sRGB codes in half floats), then `SkyComposite` fills every scene target. |
+| 8 | `Prepass` | no MSAA, not `Overdraw` | Depth, linear depth, normals (smoothness in alpha), motion of opaque surfaces and cut-outs. |
 | 9 | `AmbientOcclusion` | pre-pass ran and AO or contact shadows on | GTAO and contact shadows at half resolution, blur. |
-| 10 | `LightCulling` | any local light | 16x16 tile masks; depth-bounded after the pre-pass, otherwise before `Sky` and the HDR fill. |
+| 10 | `LightCulling` | any local light | 16x16 tile masks (depth-bounded after the pre-pass). |
 | - | (outline) | an actor with `SetActorOutline` | `DrawOutlines`: the actor flat in one colour, shifted 1.4 px scaled by the screen height over 600 (times the outline strength) in four directions, pushed back 16 units and writing depth, so the lit actor covers it and only a rim stays. |
 | 11 | `Opaque`, `Masked` | always | Lit pass; after the pre-pass it tests its surfaces for equal depth without writing it (cut-out texels the pre-pass discarded fail before shading). Without the pre-pass, TAA motion is written here. |
 | 12 | `Reflections` | pre-pass, SSR on, a surface with roughness < 0.3 seen | Scene copy and screen-space reflections. |
 | 13 | `Transparent` | always | Blended queue, back to front. |
 | - | (calibration) | `calibrationSpheres` | Grey and chrome sphere through the lit pass. |
-| 14 | `Glow` | lamps lit | Gather and draw coronas of glow lights and glow-emitter props, scaled by the lamp factor. |
+| 14 | `Glow` | always | Coronas of glow lights and glow-emitter props, scaled by the lamp factor. |
 | 15 | `Volumetric` | pre-pass, volumetric on, sun shadows on, sun up | March, accumulate, composite over the scene. |
 | - | effects | caller | Rain (`PristonRain`), then particles, VFX, mesh effects into the bound HDR scene. |
 | 16 | `Temporal` | TAA | Resolve into history (`ComposeScene`). |
@@ -212,52 +224,14 @@ shadows, SSR, volumetric light, soft particles and depth-bounded tiles. `Overdra
 and IBL and draws everything additive. `Underground` removes sun, sky dome and shadows and lights with a fixed ambient
 and lamps at full.
 
-Without a depth pre-pass, local light culling dispatches before the sky and HDR fill; the tile masks are applied to
-world surfaces after the sky. This avoids interrupting the filled HDR target for compute. With a pre-pass the dispatch
-still reads its linear depth. The HDR colour format, depth, light budget and shader calculations are unchanged.
-`HdrToDisplay` therefore excludes early light culling; `SceneTotal` includes it. The Glow CPU interval includes its
-source gathering, which is skipped when lamps are off. Lamp selection does not scan stage lights when transient lights
-already fill the budget. Queue construction computes sort keys and distances only for visible batches or shadow casters.
-Actor motion end ticks use the clip's end when present, otherwise the skeleton's indexed last-frame scan. Building the
-stage floor-light grid accumulates bounds without allocating a temporary corner array per face.
-
-Without depth input, the light culling buffer is reused only for an identical view, projection parameters, target size
-and ordered light positions/radii. Colours and intensity do not affect the masks; every depth-based dispatch invalidates
-this cache. The HDR colour and depth formats remain unchanged.
-
-Mesh preparation reads the existing corner spans during sky and stage loading, without copying each list into an array.
-The welding pass also accumulates bounds. Streaming workers consume the completed lists without modifying them.
-Opaque texture mip chains share their premultiplied and straight linear levels; transparent textures keep both paths.
-The BRDF lookup pixels are generated once per process; each renderer owns a separate GPU texture. Android constructs
-optional physical sky, reflection, volumetric, screen occlusion, bloom, SMAA and temporal resources on first use rather
-than during bootstrap. This may move their initialization cost to the first frame that actually needs them.
-
-The default cloud-noise pixels are prepared once per process. On Android, CPU preparation starts after the classic sky
-bootstrap, with at most two parallel generation workers; the texture upload still runs on the render thread on first use.
-Worley feature-point offsets are computed once per lattice cell and the same distances and channel normalization are used.
-The cloud shadow pass is skipped when no surface samples its result. Static batches can share PBR maps or a non-scrolling
-layer only when their full material keys agree (including the description, blend, transparency and texture operation).
-The first merge entry reuses its existing corner list; subsequent compatible groups append their corners. Sky layers reuse
-parsed models for repeated paths without changing the authored per-layer tint.
-
-The surface shaders skip local-light evaluation at zero light count, direct-sun work at exactly zero sun radiance,
-leaf transmission for non-transmissive materials and the rim term when no rim is set. PCSS rotates its sample pattern
-only for the wide disk; PCF and the narrow tent do not need it. The original lighting equations, material inputs,
-shadow filter, HDR target format and display transform remain unchanged.
-
 ## Render targets
-
-The Android classic field sky uses `SurfaceFormat.Color` (RGBA8 UNORM, not a hardware sRGB target).
-Its display-referred blending remains separate from the HDR scene. The smaller target clamps and quantises blended
-values; realistic skies, non-field skies and other platforms keep half floats. Changing the sky format recreates
-the target even when the viewport size stays the same.
 
 | Target | Format | Notes |
 |---|---|---|
 | Scene colour + depth | HalfVector4, Depth32Float (reversed) | Pre-exposed linear radiance; MSAA when `Msaa`; `PreserveContents`, filled by `SkyComposite`. |
 | Motion | HalfVector4 | TAA only: uv motion, previous view depth, view depth (negative on cut-outs). |
 | Linear depth, normals | R32F, RGBA8 | Pre-pass only; `SceneLinearDepth` exposes the depth to effects (null without pre-pass). |
-| Sky | RGBA8 for Android classic field domes; HalfVector4 otherwise | Dome layers with original blends, or the realistic sky, decoded into the scene. |
+| Sky | sRGB codes in half floats | Dome layers with original blends, or the realistic sky, decoded into the scene. |
 | Sun shadow atlas | D32F depth surface, `shadowMapSize` | 2x2 tiles from two cascades; casters write depth only (an opaque caster runs no pixel shader) and the lighting samples it; falls back by halves to 1024 if allocation fails. |
 | Lamp shadow atlas | R32F | One row per lamp, six faces of `lampShadowTileSize`. |
 | TAA history | 2 x HalfVector4 | Compressed colour and view depth, ping-pong. |
@@ -265,9 +239,11 @@ the target even when the viewport size stays the same.
 | Post | bloom pyramid (6 levels from half resolution), 8-bit LDR target for FXAA/SMAA, SMAA edges/weights | |
 
 The caller's targets and viewport are captured in `PristonSceneTargets.Begin` and restored by `Compose`, so a scene can
-render into the back buffer or any 8-bit target (portraits, captures). `PristonBoundTargets` saves and restores them,
-and also does so for the fog's sky capture and the target portrait, without allocating: the device copies exactly as
-many bindings as are bound (a Debug build asserts it), so it keeps one array for every count.
+render into the back buffer or any 8-bit target (portraits, captures). `sceneScalePercent` scales the HDR targets and
+scene viewport only for a full back-buffer caller. The sky, pre-pass, motion and effects share that viewport; post
+composition restores the output viewport, keeping HUD and pointer coordinates at the surface size. Off-screen and
+partial-viewport callers retain their sizes. `PristonBoundTargets` saves and restores bindings without allocating:
+the device copies exactly as many bindings as are bound, so it keeps one array for every count.
 
 ## Light model
 
@@ -448,7 +424,7 @@ they took the domes.
   frame, not a few fixed taps that would print stepped copies of the silhouette. Characters and monsters do not receive lamp shadows
   (`ActorReceiver`): their smooth-shaded low-polygon bodies would be cut by the hard facets of their own and each
   other's silhouettes; they still cast onto the stage.
-- `Ctrl+F5` toggles both in game; `PRISTON_SHADOW_DIAG=1` enables shadow diagnostics logging.
+- `Ctrl+F5` toggles both in game.
 - **Ground shadows** while shadow maps are off (`GameScene.Shadows.cs`): every character darkens the floor with
   `image/bshadow.bmp` one unit above its feet, turned with it (`VfxRenderer.AddGroundQuad`, the darkening blend), by its
   shadow size: half extents 12x10, 17x14, 26x20 or 38x30 units across and along it (players 1; a monster's or NPC's from
@@ -491,31 +467,12 @@ they took the domes.
   changes, dynamic upload bytes, sun shadow update, lamp shadow cube maps redrawn (`L` in the title), shadow draw
   calls. Shown in the window title (`Ctrl+F3`).
 - `Profiler` (`PristonFrameProfiler`): CPU time per `RenderSection`; GPU time from Vulkan timestamps after
-  `EnableGpuTimers` (benchmark or Android gameplay diagnostic), read back 4 frames later without waiting.
-  The temporary Android probe logs cumulative GPU milliseconds/sample counts under `ETERVALE_PERF` while F9 is visible.
-  Android target-boundary mode measures `SkyTarget` from the existing sky-target bind to the HDR bind, and
-  `HdrToDisplay` from that HDR bind through world geometry, effects and optional HDR post work, before binding
-  the display output. Its last timestamp may be deferred to the end of the last HDR pass, but it is not recorded
-  in the output pass.
-  The separate sky interval is absent when no dome is drawn; physical-sky preparation and shadow work before the dome
-  are outside it. CPU section timers remain unchanged. Fine-grained GPU sections inside a live render pass are not
-  issued in this mode: tile-based GPUs can defer bottom-of-pipe timestamps to the end of the pass.
-  `totalRaw`, `worldRaw`, `displayRaw` and `aaRaw` retain command-position intervals for continuity with earlier logs.
-  `SceneTotal` markers bracket renderer draw, effects and composition; deferred execution can include subsequent HUD
-  work in the same pass. These are raw intervals, not isolated GPU costs, and they exclude no guaranteed amount of HUD
-  time. No extra render-target switches, barriers or waits are introduced. Desktop profiling retains its sections.
-  Absent results are `n/a`; reset and read misses are counted separately. Repeated sections retain the first completed
-  GPU query pair for the frame. GPU timestamp intervals may overlap; they are not additive and can include gaps between commands.
-  Durations use the selected queue family's timestamp width; unsupported queues leave GPU timing unavailable.
-- `FrameTiming` separates managed render-thread allocations from Update, Draw and Present; Android `allocBytes/frame`
-  reports their means over the same recent frame window as FPS, and preserves the total KB/frame. `drawAllocLast`
-  reports the last completed gameplay draw's scene, HUD (including combat text and ground labels) and portrait allocations.
-  These are instantaneous subregions of Draw, not window averages; other Draw work is not included in their sum.
-  `gcCollectionsTotal` reports process-wide cumulative collection counts by generation, not pause durations.
-  The counters exclude native/GPU allocations and allocations on other threads. No per-frame strings or heap objects
-  are created by the new counters; Android emits them in its existing periodic performance log.
+  `EnableGpuTimers` (benchmark only), read back 4 frames later without waiting. Elapsed timestamps account for
+  the graphics queue's counter width; unsupported queues leave GPU timers unavailable.
 - `LastStreamingStats`: per `StreamingStep` count, total and worst main-thread milliseconds and bytes of the last stage
-  upload (`[Stream] upload steps` log line).
+  upload (`[Stream] upload steps` log line). The same line includes the renderer's retained legacy texture count,
+  RGBA mip payload bytes and missing-texture fallback entries. It excludes prepared CPU buffers, other loaders,
+  render targets and driver allocations; compare with device memory samples instead of treating it as total GPU memory.
 - `--benchmark-render <assets> <content> <report.json> <fieldId> <settings.json> [seconds runs hour orbit [distance
   [pitch [focusX focusZ [yaw]]]]]` in the regression runner writes frame/update/draw/present times, `CpuSectionsMs`,
   `GpuSectionsMs`, `StreamingUploadSteps` and a `<report>.png` capture ([testing.md](testing.md)).
@@ -552,8 +509,7 @@ they took the domes.
   stage so their depth is bit-identical); MonoGame's `DepthStencilState.Default`/`DepthRead` and `Clear(Color)` (depth 1) reject
   everything there. Shadow maps keep the ordinary range. A 24-bit buffer with the near plane at 1 could not separate
   the original models' layered faces at range, and they flickered under the jitter.
-- Binding a render target marks the Vulkan target state dirty; the old pass normally ends at the next draw.
-  Timestamp reset can end that already-obsolete pass early, but refuses to split a pass without a pending target switch.
+- Binding a render target ends the Vulkan render pass; the profiler resets timestamps only outside one, so
   `_sceneTargets.Begin` precedes `Profiler.BeginFrame`.
 - The sky capture is refreshed before the scene target is cleared, because binding another target may discard it.
 - MonoGame clears `DiscardContents` targets on bind; scene, shadow and LDR targets are `PreserveContents` on purpose.
@@ -569,6 +525,29 @@ they took the domes.
 - A tool that renders every frame into a new 1920x1080 render target (created and disposed each frame) loses the
   Vulkan device after a few hundred frames; keep one target and reuse it, as `WeatherCaptureProbe` does.
 
+## Offline material texture preparation
+
+The legacy material texture loaders for the sky, opening, character selection, world and VFX optionally read `assets/cooked/etervale-material-v1/<key>.dds` with a `.dds.sha256` companion.
+The key includes the preparation profile, source extension and SHA-256, opacity request flag and the distinct resolved
+mask's extension and SHA-256. The profile is versioned whenever source decoding, opacity or mip rules change. The
+DDS must contain a complete tightly packed classic RGBA8 mip chain with matching payload length and checksum.
+ASTC 4x4 LDR can instead be stored in a restricted little-endian KTX 1 file `<key>.ktx` with `.ktx.sha256`:
+2D, one face, no arrays or metadata, full mip chain and exact block lengths. The loader prefers ASTC only if the
+Native capability query accepts the requested dimensions, levels and color format. The same encoded values are
+sampled as UNORM for display-referred materials and sRGB for scene materials. Unsupported or corrupt ASTC falls
+back to DDS, then the original source. Both formats use the existing GPU-thread upload path. The source files remain necessary for identity
+and fallback. Missing, stale, invalid or unsupported cooked data falls back to the original preparation. UI, HUD atlas, icon, glTF and generated textures retain their own paths. The `[Cooked] sky` log reports hits, misses and
+rejected files next to the existing `[Sky]` timing and texture payload size. `[Stream]` reports cumulative `cooked_hits`,
+`cooked_misses` and `cooked_rejected` for the renderer's loader. `[Cooked] world` records the same cache and cook counters
+once after the initial field and local player are added; it does not depend on a subsequent streaming publication.
+It also counts cached ASTC textures and their compressed mip payload (`astc_textures`, `astc_texture_bytes`).
+It describes the world renderer's cache at that point, not all later actors, UI textures or driver allocations.
+Each loader checks for the profile at creation; no
+textures are loaded merely because they have been cooked. Disable the optional cache by moving the profile directory
+outside the asset root before starting the game. The existing DDS writer
+receives exact precomputed pixels from [AssetDump](tools.md); DDS produced for Summit's own material/DIB profiles
+is not accepted. ASTC hits are reported as `astc_hits` and `cooked_astc_hits`; texture byte estimates count compressed blocks. No memory budget or GPU lifetime changes are made by this path.
+
 ## Related
 
 - [shaders.md](shaders.md): passes, conventions, register maps, shader validation.
@@ -578,15 +557,3 @@ they took the domes.
 - [world.md](world.md): server-side stage collision and the shared geometry.
 - [testing.md](testing.md): regression runner, probes, benchmark arguments.
 - [architecture.md](architecture.md): projects and threading model.
-
-## Camera collision option
-
-`cameraSceneryCollision` passes `FieldCollisionQuery` to `PristonCamera`'s follow/orbit collision sweep when
-true (the default), or disables that sweep when false. It does not modify entity collision or server movement
-authority. With it off, the world can visually occlude the camera.
-
-## Android render-fence presentation
-
-Android waits for the submitted render fence after presentation, rather than the entire graphics queue.
-Rendering remains serialized at the frame boundary; presentation itself may still be pending. Existing swapchain-image
-semaphores and frame-slot reuse rules remain unchanged. This diagnostic configuration requires device validation.

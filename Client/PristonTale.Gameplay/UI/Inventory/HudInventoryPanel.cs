@@ -77,11 +77,18 @@ public sealed class HudInventoryPanel
             DrawPuzzleBoard(painter, origin);
         }
 
+        var costumePage = controller.CostumePage;
+        if (costumePage)
+        {
+            var panel = HudInventoryLayout.CostumePanel(origin);
+            painter.Sprite(HudArt.CostumePanel, panel.X, panel.Y);
+        }
+
         var items = state.Items;
         for (var index = 0; index < items.Count; index++)
         {
             var item = items[index];
-            if (!HudInventoryLayout.Shows(item, boxShown) || controller.CostumePage && item.Equipped)
+            if (!HudInventoryLayout.Shows(item, boxShown, costumePage))
             {
                 continue;
             }
@@ -99,7 +106,7 @@ public sealed class HudInventoryPanel
             }
         }
 
-        var shadow = HudInventoryLayout.TwoHandedShadow(items);
+        var shadow = costumePage ? null : HudInventoryLayout.TwoHandedShadow(items);
         var offHand = HudInventoryLayout.Equipment(origin, (int)EquipmentSlot.OffHand);
         if (shadow is not null)
         {
@@ -128,7 +135,7 @@ public sealed class HudInventoryPanel
         {
             var placement = dragged is null
                 ? HudInventoryPlacement.OfStored(origin, state.Items, carried, pointer)
-                : HudInventoryPlacement.Of(origin, state.Items, carried, pointer, Usable(carried, state));
+                : HudInventoryPlacement.Of(origin, state.Items, carried, pointer, Usable(carried, state), costumePage);
             if (placement.Belt >= 0)
             {
                 _beltPlacement = (placement.Highlight, HudPlacementColors.Of(placement.Kind));
@@ -144,42 +151,20 @@ public sealed class HudInventoryPanel
             var item = items[index];
             // The carried item is on the cursor only: its place stays empty until it is set down, as in the original, and
             // a thrown or picked up item's until the owner state shows where it went.
-            if (item.BeltBox >= 0 || !HudInventoryLayout.Shows(item, boxShown) || controller.Hides(item)
-                || controller.CostumePage && item.Equipped)
+            if (item.BeltBox >= 0 || !HudInventoryLayout.Shows(item, boxShown, costumePage) || controller.Hides(item))
             {
                 continue;
             }
 
             var tint = Withheld?.Invoke(item.InstanceId) == true ? HudPlacementColors.Carried : Color.White;
-            var itemBounds = HudInventoryLayout.Bounds(origin, item);
-            _counts.Draw(painter, icons, item, itemBounds, tint);
-            if (state.CostumeItemId != Guid.Empty && item.InstanceId == state.CostumeItemId)
-            {
-                painter.Fill(new Rectangle(itemBounds.X, itemBounds.Y, itemBounds.Width, 2), Color.Gold);
-                painter.Text("C", itemBounds.X + 2, itemBounds.Y + 2, Color.Gold);
-            }
+            _counts.Draw(painter, icons, item, HudInventoryLayout.Bounds(origin, item), tint);
             if (item.InstanceId == shadow?.InstanceId)
             {
                 _counts.Draw(painter, icons, item, offHand, tint);
             }
         }
 
-        if (controller.CostumePage)
-        {
-            // Overlay only the equipment display; the real armour remains equipped on the server.
-            painter.Fill(HudInventoryLayout.CostumeArea(origin), Color.FromNonPremultiplied(16, 20, 32, 242));
-            var slot = HudInventoryLayout.CostumeSlot(origin);
-            painter.Sprite(HudArt.CoverLarge, slot.X, slot.Y);
-            var costume = OwnedItemView.Find(state.Items, state.CostumeItemId);
-            if (costume is { InBag: true })
-            {
-                _counts.Draw(painter, icons, costume, slot, Color.White);
-                painter.Fill(new Rectangle(slot.X, slot.Y, slot.Width, 2), Color.Gold);
-            }
-            painter.Text("COSTUME", origin.X + 644, origin.Y + 415, Color.Gold);
-        }
-
-        DrawButtons(painter, origin, state, boxShown, controller.CostumePage, pointer, interactive);
+        DrawButtons(painter, origin, state, boxShown, costumePage, pointer, interactive);
         var money = HudInventoryLayout.Money(origin);
         painter.TextCentered(_gold, money.Left, money.Right, money.Y);
         var weight = HudInventoryLayout.Weight(origin);
@@ -228,7 +213,7 @@ public sealed class HudInventoryPanel
     // still shows the item box of what the pointer is over.
     internal static OwnedItemView CarriedOver(Point origin, OwnerState state, HudInventoryController controller, OwnedItemView dragged, Point pointer)
     {
-        var under = HudInventoryLayout.ItemAt(origin, state.Items, pointer, controller.QuestBoxShown);
+        var under = HudInventoryLayout.ItemAt(origin, state.Items, pointer, controller.QuestBoxShown, controller.CostumePage);
         return under is null || under.InstanceId == dragged?.InstanceId || controller.Hides(under) ? null : under;
     }
 
@@ -286,10 +271,11 @@ public sealed class HudInventoryPanel
         _beltPlacement = default;
     }
 
-    // The original lights the shown page's and the held pair's arrow and the open special item box's button; the button
-    // under the pointer lights too and shows its label above it, and the close button shows its exit sign.
-    private static void DrawButtons(HudPainter painter, Point origin, OwnerState state, bool boxShown,
-        bool costumePage, Point pointer, bool interactive)
+    // The original lights the shown page's and the held pair's arrow, the open special item box's button and the shown
+    // costume page's; the button under the pointer lights too and shows its label above it, and the close button shows
+    // its exit sign.
+    private static void DrawButtons(HudPainter painter, Point origin, OwnerState state, bool boxShown, bool costumePage, Point pointer,
+        bool interactive)
     {
         var questBox = HudInventoryLayout.QuestBoxButton(origin);
         if (!boxShown)
@@ -298,19 +284,14 @@ public sealed class HudInventoryPanel
         }
 
         DrawButton(painter, questBox, HudArt.QuestBoxButtonOpen, boxShown, boxShown ? HudArt.QuestBoxCloseHint : HudArt.QuestBoxHint, 0, pointer, interactive);
-        var costumeButton = HudInventoryLayout.CostumeButton(origin);
-        painter.Fill(costumeButton, costumePage ? Color.Gold : Color.FromNonPremultiplied(48, 46, 36, 210));
-        painter.Text("C", costumeButton.X + 4, costumeButton.Y + 1, costumePage ? Color.Black : Color.Gold);
-        if (interactive && costumeButton.Contains(pointer))
-        {
-            painter.Sprite(HudArt.CostumeHint, costumeButton.X, costumeButton.Y - HudInventoryLayout.HintRise);
-        }
         for (var side = 0; side < PlayerCharacter.Sides; side++)
         {
             var art = side == 0 ? HudArt.SideLeft : HudArt.SideRight;
             DrawButton(painter, HudInventoryLayout.PageButton(origin, side), art, side == state.BagPage, HudArt.PageHints[side], 0, pointer, interactive);
             DrawButton(painter, HudInventoryLayout.PairButton(origin, side), art, side == state.WeaponSet, HudArt.PairHints[side], 0, pointer, interactive);
         }
+
+        DrawButton(painter, HudInventoryLayout.CostumeButton(origin), HudArt.CostumeButton, costumePage, HudArt.CostumeHint, 0, pointer, interactive);
 
         DrawButton(painter, HudInventoryLayout.ShopButton(origin), PersonalShops.HudPersonalShopArt.InventoryButton, false,
             PersonalShops.HudPersonalShopArt.InventoryInfo, -39, pointer, interactive);
@@ -337,8 +318,6 @@ public sealed class HudInventoryPanel
         // A click with an item carried sets it down, so no action is offered for the item under it.
         var action = _carrying ? ""
             : item.Equipped ? ClientText.Get("Inventory.HintUnequip")
-            : item.InBag && PristonTale.Gameplay.World.Remote.EquipmentVisuals.IsCostume(item.CatalogKey)
-                ? "Wear / remove costume"
             : item.QuestBox >= 0 ? ClientText.Get("Inventory.HintCarry")
             : item.Kind == ItemKind.Potion ? ClientText.Get("Inventory.HintDrink")
             : usable ? ClientText.Get("Inventory.HintUse")

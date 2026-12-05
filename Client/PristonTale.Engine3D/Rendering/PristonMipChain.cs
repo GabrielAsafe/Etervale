@@ -15,23 +15,17 @@ internal static class PristonMipChain
 
     public static Color[][] Build(Color[] pixels, int width, int height, byte alphaCutoff)
     {
-        if (width == 1 && height == 1)
-        {
-            return [pixels];
-        }
-
-        var levels = new List<Color[]>(LevelCount(width, height)) { pixels };
-        var opaque = IsOpaque(pixels);
-        var baseCoverage = alphaCutoff == 0 || opaque ? -1f : Coverage(pixels, alphaCutoff);
+        var levels = new List<Color[]> { pixels };
+        var baseCoverage = alphaCutoff == 0 ? -1f : Coverage(pixels, alphaCutoff);
         var preserveCoverage = baseCoverage is > 0f and < 1f;
         var premultiplied = ToLinear(pixels, premultiply: true);
-        var straight = opaque ? premultiplied : ToLinear(pixels, premultiply: false);
+        var straight = ToLinear(pixels, premultiply: false);
         while (width > 1 || height > 1)
         {
             var nextWidth = Math.Max(1, width / 2);
             var nextHeight = Math.Max(1, height / 2);
             premultiplied = Downsample(premultiplied, width, height, nextWidth, nextHeight);
-            straight = opaque ? premultiplied : Downsample(straight, width, height, nextWidth, nextHeight);
+            straight = Downsample(straight, width, height, nextWidth, nextHeight);
             var alphaScale = preserveCoverage ? FindCoverageScale(premultiplied, baseCoverage, alphaCutoff) : 1f;
             levels.Add(ToColors(premultiplied, straight, alphaScale));
             width = nextWidth;
@@ -149,19 +143,6 @@ internal static class PristonMipChain
         return LinearToSrgbTable[index];
     }
 
-    private static bool IsOpaque(Color[] pixels)
-    {
-        for (var index = 0; index < pixels.Length; index++)
-        {
-            if (pixels[index].A != 255)
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
     private static Vector4[] ToLinear(Color[] pixels, bool premultiply)
     {
         var result = new Vector4[pixels.Length];
@@ -180,29 +161,9 @@ internal static class PristonMipChain
         return result;
     }
 
-    internal static Vector4[] Downsample(Vector4[] source, int width, int height, int nextWidth, int nextHeight)
+    private static Vector4[] Downsample(Vector4[] source, int width, int height, int nextWidth, int nextHeight)
     {
         var result = new Vector4[nextWidth * nextHeight];
-        // Even extents have complete 2x2 footprints. Keep the original addition order and rounding,
-        // but avoid four per-texel clamps and repeated row multiplication on the common path.
-        if ((width & 1) == 0 && (height & 1) == 0 && width > 1 && height > 1
-            && nextWidth == width / 2 && nextHeight == height / 2)
-        {
-            for (var y = 0; y < nextHeight; y++)
-            {
-                var top = y * 2 * width;
-                var bottom = top + width;
-                var destination = y * nextWidth;
-                for (var x = 0; x < nextWidth; x++, top += 2, bottom += 2)
-                {
-                    var sum = source[top] + source[top + 1] + source[bottom] + source[bottom + 1];
-                    result[destination + x] = sum * 0.25f;
-                }
-            }
-
-            return result;
-        }
-
         for (var y = 0; y < nextHeight; y++)
         {
             var y0 = Math.Min(y * 2, height - 1);

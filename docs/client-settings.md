@@ -5,10 +5,6 @@ the in-game Settings panel, and how a change reaches the display, the renderer a
 `Client/PristonTale.Engine3D/Rendering/ClientSettings.cs` and `IO/ClientSettingsStore.cs`, applied by
 `Client/PristonTale/Display/`.
 
-The settings store and Android bootstrap share a source-generated JSON contract, retaining camel-case names,
-per-field enum converters and strict unknown-field handling on reads. Missing fields are filled from the current
-settings defaults before deserialization; explicit values remain subject to normal validation.
-
 ## Read this when
 
 - Adding, renaming or removing a client option.
@@ -42,9 +38,19 @@ settings defaults before deserialization; explicit values remain subject to norm
   settings in a per-user profile folder. `PristonTale --settings PATH` uses another file (`Client/PristonTale/Program.cs`).
   A missing file is created with every key at its default.
 - JSON: camelCase property names, case-sensitive, indented on save. Enums are written and read by name.
+  `ClientSettingsJsonContext` supplies generated metadata for load and save; missing fields are supplemented from
+  a default `ClientSettings` before deserialization. Explicit current values and the strict unknown-member check
+  are preserved.
+  The known older mobile fields `mobileResolution` (High/Medium/Low or 0/1/2) and `mobileRealisticSky` supply
+  `sceneScalePercent` (100/75/50) and `realisticSky` only when the current keys are absent. The old boolean
+  `depthPrepass` and `cameraSceneryCollision` are accepted but no longer configure the renderer or camera.
+  Malformed legacy values are refused. No other unknown fields are accepted.
+- The Android host owns the surface extent and orientation. It retains desktop window preferences without applying
+  or updating them from surface resize events. Its settings panel starts at VSync; scene quality and audio settings
+  use the same contracts and save path as desktop. Desktop display previews and confirmation remain unchanged.
 - Load (`ClientSettingsStore.Load`, on the main thread before the window is created):
   - no file: defaults, and the defaults are queued for saving;
-  - `version` other than 1, malformed JSON, `null`, or **any unknown property** (`UnmappedMemberHandling.Disallow`, so a
+  - `version` other than 1, malformed JSON, `null`, or **an unknown property outside the legacy set above** (`UnmappedMemberHandling.Disallow`, so a
     typo such as `maxFPS` counts): defaults are used, the error is logged (the panel says "Settings need
     attention"), and the store turns read-only so the user's file is never overwritten in that session;
   - otherwise the document is deserialized (missing fields take their defaults) and `Validate` replaces each invalid
@@ -54,22 +60,6 @@ settings defaults before deserialization; explicit values remain subject to norm
   drained on shutdown. Save errors are logged and shown, never thrown into the game loop.
 - A file is not rewritten just because it lacks fields or holds invalid values; it is rewritten at the next accepted
   change.
-
-## Android graphics profile
-
-The Android client applies a mobile profile after loading settings. The `mobileResolution` field accepts `High`
-(native, the default), `Medium` (75% per axis) or `Low` (50% per axis); `mobileRealisticSky` enables both the
-physical sky and shadows and defaults to false. These fields are omitted from JSON at their defaults. The
-profile uses 60 FPS foreground and 30 FPS background limits, disables VSync, anti-aliasing, MSAA, optional
-depth pre-pass, AO, contact shadows, IBL, SSR, volumetric light, bloom, auto exposure and colour grading,
-and uses eight local lights. When enabled, sun shadows use a 1024-pixel atlas, two cascades, PCF and 30 Hz updates;
-lamp shadows remain off. The renderer scales only full-back-buffer gameplay scenes and composes into the original
-viewport before the HUD is drawn. Desktop rendering and window dimensions do not use the mobile profile.
-The Android Settings panel opens on its graphics page with only a resolution cycle and a combined sky/shadow toggle;
-its second page retains audio, language, target/nameplate and camera preferences. Choices apply at the normal frame
-boundary without a display preview and are saved asynchronously. The existing weather preference is unchanged.
-Debug regression scenarios can override effective settings at the presentation boundary without saving those overrides.
-A settings file containing non-default mobile fields must be backed up before downgrading to a client that predates them.
 
 ## Fields
 
@@ -91,12 +81,10 @@ renderer through `PresentationSettings.ApplyRendering` and apply at once.
 | `refreshRate` | int, `0` | 0-1000 | yes (fullscreen only) | 0 desktop frequency. The platform switches at the desktop frequency only; a nonzero value logs a warning. Display. |
 | `verticalSync` | bool, `false` | | yes | Applied without a display reset. |
 | `musicEnabled`, `soundEnabled` | bool, `true`, `true` | | yes (BGM, Audio) | Read by `PristonAudioLibrary.ApplySettings` every update; the login and character screens ignore them. |
-| `maxFps` | int, `0` | 0 or 15-1000 | yes: 0, 30, 60, 90, 120, 144, 165, 240, 360 | Foreground frame limit; 0 unlimited. `PresentationController.Pace` sleeps in 1-4 ms steps only until the next deadline, after frame work and presentation. Over-budget frames do not wait; a missed deadline re-anchors the cadence without catch-up. Changing the limit starts a new cadence without an initial wait. |
+| `maxFps` | int, `0` | 0 or 15-1000 | yes: 0, 30, 60, 90, 120, 144, 165, 240, 360 | Foreground frame limit; 0 unlimited. Paced by `PresentationController.Pace` (sleeps in 1-4 ms steps). |
 | `backgroundMaxFps` | int, `30` | 0 or 15-1000 | yes (same list) | Limit while the window is inactive: `min(maxFps, backgroundMaxFps)`, or `backgroundMaxFps` when `maxFps` is 0; 0 means "use `maxFps`". |
-| `mobileResolution`, `mobileRealisticSky` | enum `High`, bool `false` | `High`, `Medium`, `Low`; boolean | Android only | Internal gameplay scale and combined physical sky/shadows. No swapchain change. |
 | `uiScale` | float, `1` | 0.75-1.5 | | Validated and stored only; the in-game HUD always uses the largest integer scale that fits. |
 | `classicTargetHealthBar` | bool, `false` | | yes (Target HP) | `false`: the target frame always shows the HP bar with level and life percentage. `true`: the bar, without numbers, appears only after you attack a monster at full life. Either way the frame shows a live 3D portrait of the target's head, its name and, for monsters, the race icon. |
-| `cameraSceneryCollision` | bool, `true` | | yes (Camera collision) | Enables the orbital camera's scenery collision sweep. Off affects the camera only; world collision and server authority stay unchanged. |
 | `classicNamePlates` | bool, `false` | | yes (Name plates) | `false`: the name boxes over monsters and NPCs (rounded, in the speech bubble's colours) hold smaller text, a monster's life bar shows once it was clicked or attacked, and NPCs get no hover outline. `true`: the same box, the HUD text size, the bar while the cursor is on the monster, and a green NPC outline. |
 | `levelGuide` | bool, `true` | | yes (the guide window's On/Off) | On reaching a level the game guide has a page for, a blinking notice offers its summary. |
 | `realisticSky` | bool, `true` | | yes (Sky) | The physical sky (sun, moon, stars, aurora, rainbow, clouds) instead of the original's painted domes ([rendering.md](rendering.md#realistic-sky)). |
@@ -104,6 +92,27 @@ renderer through `PresentationSettings.ApplyRendering` and apply at once.
 | `weatherEnabled` | bool, `true` | | yes (Weather) | The weather the server sends: clouds, rain, splashes, lightning, the rain and thunder sounds ([client.md](client.md#weather)). `false` keeps the sky clear and the field ambience on (the ice fields' snow included), as the original's rain switch did. |
 
 ### Rendering
+
+`sceneScalePercent` (int, default 100; 25, 50, 75 or 100) scales the full back-buffer HDR scene, not the output or HUD.
+Selecting a preset in Android Settings uses `MobileGraphicsPolicy`: Low sets 50%, 30 FPS, classic sky, no weather,
+shadows, IBL, automatic exposure or colour grade; Medium sets 75%, 60 FPS, classic sky and no IBL; High and Ultra
+set 100%, 60 FPS and the physical sky. Other preset fields come from `WithQuality`. A saved file is not changed
+until the user selects a preset. The desktop preset path is unchanged. Individual fields remain editable.
+`mobileLeftX`, `mobileLeftY`, `mobileRightX`, `mobileRightY` (finite floats, default 0, clamped to -1..1) move the
+control groups relative to the short side of the viewport, further clamped to each group's screen area.
+`performanceTelemetry` (bool, default false) enables numeric Android frame samples; More > Menu > Metrics toggles it and displays FPS/frame timing on mobile.
+
+`mobileControlSize` (80, 90 or 100; default 100) scales controls within their slots. `mobileControlOpacity`
+(40, 55, 70, 85 or 100; default 100) scales their drawing opacity. `mobilePositions` stores named per-control
+normalized offsets, default zero. Each component is clamped to -1..1 and invalid values become zero.
+`mobilePositions.minimap` stores the map offset from its default position, normalized separately by viewport width and height;
+the map and its title stay inside the viewport. `mobileLeftHanded` (default false) reflects the sticks and direct shortcuts horizontally, not the independently placed map.
+
+The mobile skill shortcut profiles live beside `client-settings.json` in `mobile-skill-shortcuts.json`. The object
+maps `class:characterName` to an array of `{index, skillId, side}` entries, with index 0..7 and side Left or Right.
+The client validates learned skills and permitted sockets on restore. Writes are atomic and queued outside the frame;
+a malformed existing profile file is preserved rather than overwritten.
+
 
 | Field | Type, default | Valid values (else default) | Panel | Effect |
 |---|---|---|---|---|
@@ -125,7 +134,6 @@ renderer through `PresentationSettings.ApplyRendering` and apply at once.
 | `shadowUpdateRate` | int Hz, `60` | 0, 30, 60, 120 | yes (Shadow animation: 30, 60, 120, every frame) | Sun cascade refit and refresh rate; 0 every frame. Far cascades refresh less often; at night the rate is halved (at least 30 Hz). The two near cascades redraw every frame regardless, so characters cast from their current pose. |
 | `lampShadowCount` | int, `4` | 0, 2, 4 | | Stage lamps nearest the focus whose cube shadows actors and animated props cast, while the lamps are lit (sun below about 4 degrees). |
 | `lampShadowTileSize` | int, `512` | 256, 512, 1024 | | Cube-face size of each lamp shadow. |
-| `depthPrepass` | bool, `true` | | | Keep the pre-pass even with no configured depth-dependent effects. `false` permits skipping it in shaded, non-TAA, non-MSAA scenes when AO, contact shadows, SSR and volumetric light are all off. Soft particles and light-tile depth bounds are unavailable when it is skipped. Quality presets leave this preference unchanged. |
 | `ambientOcclusion` | bool, `true` | | | Half-resolution GTAO from the depth pre-pass (not with MSAA). |
 | `contactShadows` | bool, `true` | | | Screen-space contact shadows toward the sun (by day only, not by moonlight; not with MSAA). |
 | `imageBasedLighting` | bool, `true` | | | Sky-dome irradiance (spherical harmonics) and prefiltered reflections, refreshed every 250 ms; `false`: hemispherical sky/ground ambient. |
@@ -257,18 +265,3 @@ or resumes the day cycle. These change the live renderer only; the file keeps it
 - [shaders.md](shaders.md): the passes behind the options.
 - [client.md](client.md): screens, HUD and the system menu.
 - [testing.md](testing.md): `--benchmark-render`, `--validate-display` and the settings tests.
-
-## Android scene resolution diagnostic
-
-The Android in-world renderer requests 100% linear scene scale for the full back buffer. Its HDR colour, depth,
-normal and sky targets use native dimensions; the post chain composes into the original native viewport.
-The UI, combat text, ground labels, touch coordinates, off-screen previews, opening and desktop rendering retain
-native geometry. The final display transform still runs at native output resolution. The F9 performance log reports
-`scene3D` dimensions independently of the display viewport. The former 50% scale is no longer selected by gameplay.
-
-Android gameplay requests skipping the optional depth pre-pass in the shaded view when temporal AA,
-ambient occlusion, contact shadows, screen-space reflections and volumetric light are all off. The main opaque pass still writes its normal depth buffer.
-Tile lighting can use the full view depth range; soft particles lose their optional linear-depth fade in this mode.
-Other renderer callers use the `depthPrepass` preference. The performance log reports `depthPrepass=on/off`.
-
-Frame pacing schedules the next boundary from the previous boundary. A frame that has already exceeded its period does not incur another full sleep. The first boundary after a limit change establishes the new clock without an arbitrary delay.

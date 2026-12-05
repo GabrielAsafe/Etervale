@@ -52,6 +52,8 @@ public sealed class ScreenContext
     public SpriteFont Font { get; }
     public string AssetRoot { get; }
     public bool IsWindowActive { get; internal set; } = true;
+    public PristonTale.Gameplay.UI.Input.IClientPlatformInput PlatformInput { get; init; }
+    public PristonTale.Gameplay.UI.Widgets.MobileSkillShortcutStore MobileSkills { get; init; }
     public PristonTale.Engine3D.Rendering.PresentationSettings Presentation { get; }
     public PristonTale.Gameplay.UI.Rendering.HudAtlas UiAtlas { get; }
 
@@ -65,8 +67,6 @@ public sealed class ScreenContext
 
     // Set when the server asked the client to save and quit; the game closes like the window's close button.
     public bool ExitRequested { get; set; }
-
-    internal Action ToggleDiagnostics { get; set; } = static () => { };
 
     public void RequestScreen(GameScreen next) => _requestScreen(next);
 

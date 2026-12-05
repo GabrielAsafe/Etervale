@@ -26,7 +26,7 @@ benchmarks, and the asset/GPU probes that read game data or create a Vulkan devi
 | `WorldPump.cs` | Ticks a `WorldServer` at 50 ms until an operation it serves completes (service and transaction cases) |
 | `WireRoundTrip.cs` | Snapshots through server `PresenceEncoder` and client `PresenceDecoder` over original packet bytes |
 | `MultiplayerServer.cs`, `MultiplayerClient.cs` | A whole server in the runner (real host, disposable SQLite, ephemeral port, synthetic world) and real TCP clients with the world each one observed |
-| `AllocationSampler.cs` | Allocation ticks by type for benchmarks (`PRESENCE_ALLOCATIONS=1`) |
+| `AllocationSampler.cs` | Allocation ticks by type for benchmarks (`--benchmark-presence ... --allocations`) |
 | `AbsoluteContentManager.cs` | `ContentManager` that opens `.xnb` files from an absolute content root (GPU probes) |
 | `*Probe.cs`, `*Probe.<Topic>.cs` | Opt-in probes (see Probes); never part of the default suite |
 | `*Benchmark.cs`, `RenderBenchmarkProbe.cs` | Opt-in benchmarks; `DomainTests.BenchmarkAsync` is the `--benchmark` tick benchmark |
@@ -50,6 +50,7 @@ Default case files by area (all `tests/PristonTale.Tests/<Name>.cs`):
 | Event items | `EventItemTests` | Foods, gift boxes, chocolates, the soccer-ball head, boosters (offline pause), skill delay, item events |
 | Puzzles | `PuzzleTests` | Lucky bag seal and reveal, board completion and exchange, sealed ground drops |
 | Equipment | `EquipmentTests`, `RangedEquipmentTests` | Catalog rules, hands, class masks, bone attachments |
+| Costumes | `CostumeTests` | Costume slot by family and ordinal, genders, worn over the armour, saved in the armour slot, bodies, roster and description, inventory page |
 | Item rules | `ItemRulesTests` | Wearable slots, requirements, two-handed swaps, drop and shop rolls, the item stat pipeline, block, carried weight, saved rolls, item details on the wire, item reader |
 | Protocol | `BinaryProtocolTests`, `ClientTests`, `NetworkHardeningTests` | Message layouts, framing, TLS and certificate checks, send backlog and batches, presence, abuse limits, connection caps |
 | World tick | `WorldTickTests` | The tick's absolute timeline: late ticks caught up, stalls skipped |
@@ -94,6 +95,13 @@ git diff --check
 - `--filter <text>` keeps only cases whose name contains the text (ordinal, case-insensitive).
 - Probes run through `dotnet run ... -- <flag> ...` or directly as
   `dotnet tests/PristonTale.Tests/bin/Release/net10.0/PristonTale.Tests.dll <flag> ...` (used below for GPU probes).
+- The [Android ADB suite](../tests/android/README.md) collects opt-in frame samples and device memory/thermal metrics
+  from an installed game. The passive runner and explicit rotation scenario do not install or modify game data.
+  The opt-in Debug cold-start benchmark uses a private one-shot request to exercise the real login and character selection
+  with test accounts, samples startup memory and records loading stages, then runs the same passive capture. It can
+  run multiple devices concurrently; it is not a test of the native connection dialogs.
+  The loading report distinguishes initial world cache counters (`world_cache`) from completed incremental field
+  uploads (`stream_cache`). An absent streaming event is not evidence that the initial world missed the cooked cache.
 
 ### Registration and execution model
 
@@ -163,7 +171,7 @@ All CPU-only; no GPU, assets or database unless stated.
 | --- | --- |
 | `--benchmark` | After the (filtered) suite: 5 runs of 128 players, 100 warmup and 1,000 measured 50 ms ticks; median, p95, max, bytes/tick |
 | `--benchmark-world` | 128 players + 512 monsters at 20 Hz (AI, combat, collision, snapshots, 128 drained outboxes); spacing 128 and 64 units, 5 runs each |
-| `--benchmark-presence <counts> <layouts> <ticks>` | The real `WorldServer` tick plus one `PresenceEncoder` per player (no sockets): e.g. `500,1000,2000,5000 spread,crowded 100`. Players walk, a quarter fight, a tenth cast; prints tick and encode p50/p99, CPU cores, bytes per client per second and per tick, allocations (tick and encode), collections and heap. `PRESENCE_ALLOCATIONS=1` adds the allocating types. Results: [protocol.md](protocol.md#measured-capacity) |
+| `--benchmark-presence <counts> <layouts> <ticks> [--allocations]` | The real `WorldServer` tick plus one `PresenceEncoder` per player (no sockets): e.g. `500,1000,2000,5000 spread,crowded 100`. Players walk, a quarter fight, a tenth cast; prints tick and encode p50/p99, CPU cores, bytes per client per second and per tick, allocations (tick and encode), collections and heap. `--allocations` adds the allocating types. Results: [protocol.md](protocol.md#measured-capacity) |
 | `--benchmark-parsing <assets>` | Binary cursor microbenchmarks and `Field/forest/fore-1.smd` parses; requires 752 materials, 35,519 faces |
 | `--profile-ricarten <assets>` | Ricarten stage and model parsing, collision build and texture preparation times |
 
@@ -193,7 +201,7 @@ when reading those assets is authorized. GPU probes:
 | `--check-look <mode> <assets> <content> <output-dir>` | yes | Fails on look regressions; `mode` is `charselect`, `actor`, `opening`, `scenery` or `shade` |
 | `--profile-stream <assets> <content>` | yes | Incremental stage upload with the game's policy at a fixed 60 Hz |
 | `--profile-stream-baseline <assets> <content>` | yes | Same with an 8-step upload limit for comparison |
-| `--capture-hud <assets> <content> <output-dir> [<background.png>]` | yes | In-game HUD scenarios to PNG (scales 2 and 3, `npc-*` dialogs and service windows (shop, warehouse, aging, mix, alchemy, smelting, manufacture, mixture reset), `clan-*` the Clan Master's window, `siege-board-*` the castle's siege board, `siege-won-800`, `siege-ended-800` and `siege-ended-pt-800` the siege's end, `castle-owner-*` the butler's window (chief, member, tax, towers and mercenaries pages), `bellatra-board-*` Bellatra's board, `bellatra-secretary-800` and `bellatra-ranking-800` the secretary's window, `bellatra-result-*` the final and the live result windows, `bellatra-show-*` Bellatra's loading screen, round, START, stage complete and fail, closed screen with the teams' scores, the quake, stun, freeze, rabbit and points seals and congratulations, `buffs-*` continuous-skill bar, `restart-*` restart window, `quest-*` quest dialog, boxes, window and timer, `help-*` help window, guide list and page, level guide notice and summary, `skill-right-select` prints the right socket after a right click, `skills-fifth*` and `skill-master-fifth` a fifth-tier class on both pages of the skill window) |
+| `--capture-hud <assets> <content> <output-dir> [<background.png>]` | yes | In-game HUD scenarios to PNG (scales 2 and 3, `inventory-costume-800` the inventory's costume page, `npc-*` dialogs and service windows (shop, warehouse, aging, mix, alchemy, smelting, manufacture, mixture reset), `clan-*` the Clan Master's window, `siege-board-*` the castle's siege board, `siege-won-800`, `siege-ended-800` and `siege-ended-pt-800` the siege's end, `castle-owner-*` the butler's window (chief, member, tax, towers and mercenaries pages), `bellatra-board-*` Bellatra's board, `bellatra-secretary-800` and `bellatra-ranking-800` the secretary's window, `bellatra-result-*` the final and the live result windows, `bellatra-show-*` Bellatra's loading screen, round, START, stage complete and fail, closed screen with the teams' scores, the quake, stun, freeze, rabbit and points seals and congratulations, `buffs-*` continuous-skill bar, `restart-*` restart window, `quest-*` quest dialog, boxes, window and timer, `help-*` help window, guide list and page, level guide notice and summary, `skill-right-select` prints the right socket after a right click, `skills-fifth*` and `skill-master-fifth` a fifth-tier class on both pages of the skill window) |
 | `--capture-hud-target <assets> <content> <output-dir>` | yes | Ricarten at 14:00 with remote-roster entities; target frame, bar, resolutions; `crown-player-*` Bless Castle's crown over a player of the owner clan |
 | `--capture-chat <assets> <content> <output-dir> [<background.png>]` | yes | Chat window open, closed, unfocused, per tab, assistant split and page, shrunk beside the inventory, at 1280x720 and scale 2; speech bubbles over players, an NPC and a monster |
 | `--capture-item-hud <assets> <content> <output-dir>` | yes | Premium timer column, hover and blink, Teleport Core pages and confirmation, item tooltips (orb, package, crystal, gift box, chocolate, castle stone, lucky bag), item effects, castle items and boosters in the effects bar, the puzzle board, finished puzzle and collector question, an item carried over a free cell, another item and the weapon slot, and the count box for a carried stack set down above the window |
@@ -220,7 +228,7 @@ when reading those assets is authorized. GPU probes:
 | `--verify-equipment <assets>` | no | Equipped attack clips against `PlayerEquipmentTiming` |
 | `--export-equipment-timings <assets> <output.json>` | no | Writes the generated `World/Motion/Data/PlayerEquipmentTiming.json` (see Pitfalls) |
 | `--verify-world-rewards <assets> <disposable.db>` | no | Real catalog checks on a copy of an imported database (see below) |
-| `--validate-binary-assets <assets>` | no | Parses every `.inx`, `.smd`, `.smb` and `.cam` under the root and lists failures |
+| `--validate-binary-assets <assets>` | no | Parses every `.inx`, `.smd`, `.smb` and `.cam` under the root and lists failures, and every texture a drawn material names that the renderer would not find (only listed, not a failure) |
 | `--inspect-actor <assets> <actor-path>` | no | Prints mesh, skeleton, material and bone details of one actor |
 | `--inspect-ricarten-ground <assets>` | no | Reads only the Ricarten stage: stacked floors near the entrance gate and high cameras with an occluded focus |
 

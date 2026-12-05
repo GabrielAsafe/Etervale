@@ -15,10 +15,6 @@ The client projects (`Client/PristonTale`, `Client/PristonTale.Engine3D`, `Clien
 
 MonoGame's licence (MS-PL) is `../LICENSE-MonoGame.txt`.
 
-XNB content readers use explicit built-in factories, including compatible assembly-qualified XNA and MonoGame names.
-Custom content readers must be registered with `ContentTypeReaderManager.AddTypeCreator` before loading their XNBs;
-unknown readers fail explicitly rather than invoking reflection. Clearing custom factories leaves built-ins available.
-
 ## How it was obtained (pinned)
 
 1. `git clone --depth 1 --branch v3.8.6 https://github.com/MonoGame/MonoGame.git` (tag commit
@@ -54,12 +50,25 @@ Every change is marked `Etervale fork` in the source and has a document in `../i
   fields (`PresentationParameters.disposed`, `Shader._bytecode`).
 - `CS1591`: XML comments on the `Dispose` overrides and finalizers that lacked them.
 
+**Fixes:**
+- `Platform/Native/GraphicsDeviceManager.Native.cs` (issue 018): the native window takes the requested size before the
+  device creates its swapchain.
+
+- `Graphics/GraphicsResource.cs` and `Graphics/GraphicsDevice.cs` (issue 025):
+  GC finalization is deferred to the graphics thread; explicit disposal remains synchronous.
+
+- Native sampler bindings (issue 027): disposing a custom sampler restores the collection's default
+  and retires the native handle after GPU completion.
+
+- `Content/ContentTypeReaderManager.cs` (issue 035): built-in XNB readers match version-independent type names and
+  use direct factories; the desktop reflection fallback is disabled in trimmed applications unless explicitly enabled.
+
 **The fork's additions:**
 - `Platform/Native/Graphics.Interop.Etervale.cs`: the P/Invokes of the runtime fork's own exports, and the interface
   version check that runs before anything else (`MGG.EnsureRuntimeVersion`, issue 002).
 - `GraphicsDevice.BeginFrameCapture`/`TryPopFrame`/`EndFrameCapture`, `PresentedFrame` (`Graphics/GraphicsDevice.FrameCapture.cs`,
   issue 003): the presented frames read back without synchronising.
-- `GpuTimestampPool` (`Graphics/GpuTimestampPool.cs`, issue 004): GPU timestamps in the frame's command buffer.
+- `GpuTimestampPool` (`Graphics/GpuTimestampPool.cs`, issue 004): GPU timestamps and elapsed pairs in the frame's command buffer (issue 022).
 - Compute and storage images (issue 005): `ShaderStage.Compute`; `EffectPass.IsCompute`, `ThreadGroupSizeX/Y/Z` and the
   compute `Apply`, which checks every storage parameter against the shader's declaration; `GraphicsDevice.Dispatch`,
   `DispatchIndirect`, `ComputeTextures`, `ComputeSamplerStates` (`Graphics/GraphicsDevice.Compute.cs`);
@@ -72,8 +81,3 @@ Every change is marked `Etervale fork` in the source and has a document in `../i
   (`StorageKind`, `StorageInfo`), the thread group size and the requirements (`ShaderRequirements`; a ray-query shader
   is refused with `NotSupportedException` until the runtime binds acceleration structures);
   `EffectParameterType.AccelerationStructure`.
-
-- Android serial presentation defers graphics-resource finalizers to the graphics-device boundary; see
-  [issue 020](../issues/020-android-native-finalizers.md). Desktop finalization is unchanged.
-
-The Vulkan runtime interface version is 10; rebuild the matching native library. See [attachment sample counts](../issues/033-vulkan-attachment-samples.md).

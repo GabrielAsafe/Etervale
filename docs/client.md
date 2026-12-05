@@ -4,9 +4,6 @@ The game client: the executable (`Client/PristonTale`), the screen layer, game s
 (`Client/PristonTale.Gameplay`) and the client side of the protocol (`Client/PristonTale.Client.Net`). Shaders,
 rendering internals, skill presentation and VFX data have their own documents (see Related).
 
-The HUD atlas manifest is read through source-generated JSON metadata with required constructor fields and strict
-unknown-field validation.
-
 ## Read this when
 
 - You add or change a screen, a HUD window, a key binding or a mouse interaction.
@@ -37,6 +34,7 @@ unknown-field validation.
 | `Client/PristonTale.Gameplay/Combat/` | `ActorMotionController` (local motion state machine), `AttackInputController` (attack press/release and server reconcile) |
 | [`Client/PristonTale.Gameplay/UI/GameplayHud.cs`](../Client/PristonTale.Gameplay/UI/GameplayHud.cs) | In-game HUD root: windows, state, update and draw order. Partials: `.Input` (keys, click routing by priority, menu buttons and toggles, captures), `.Services` (NPC service windows and their actions, drops from the bag, icons), `.Quests` (dialog, boxes, quest window), `.Parties` (party window, request box, buttons under a player's portrait), `.PersonalShops`, `.Messages` (completed requests to the chat or the notice strip), `.HelpPet` (what the helper pet speaks of), `.Help` (the help window, the level guide and its switch) |
 | `Client/PristonTale.Gameplay/UI/` (root) | `HudLayout` (800x600 design space), `LoginPanel`/`LoginLayout`/`TextInputField`, `DisplayConfirmation` |
+| `Client/PristonTale.Gameplay/UI/Rendering/HudAtlas.cs` | Atlas manifest reader with generated metadata (`HudAtlasJsonContext`); required constructor members and unknown-member checks; staged texture upload |
 | `Client/PristonTale.Gameplay/UI/Widgets/` | Bottom bar, status window, skill tree and sockets, minimap, target frame and combat history (`HudCombat`), 3D target portrait, NPC dialog, settings panel, system menu, notices |
 | `Client/PristonTale.Gameplay/UI/Chat/` | Chat window, tabs, input line and speech bubbles (see [chat-and-gm.md](chat-and-gm.md)) |
 | `Client/PristonTale.Gameplay/UI/Help/` | The help window and the game guide: `HudHelpWindow` (help, guide list, guide page), `LevelGuideBook` (the guide's data), `HudLevelGuide` (the level guide's notice and summary), `HudHelpArt` |
@@ -65,36 +63,12 @@ unknown-field validation.
 3. `Game1.LoadContent` creates `PresentationController` and `GameClient(GraphicsDevice, Content, ResolveAssetRoot(),
    serverAddress, presentation)`. The address is the settings' `serverAddress` (default `localhost`, port 10009) through
    `Game1.ResolveServerAddress`; one that does not parse is logged and replaced by `tcp://localhost:10009`.
-4. `GameClient.LoadContent` loads the UI font and the HUD, sky, effects and audio libraries before creating the
-   single `GameServerConnection` (not connected yet), the `ScreenContext` and `OpeningScreen`. Android overlaps
-   CPU-only HUD atlas preparation with the classic sky bootstrap; the game thread completes the atlas and cursor
-   before creating the first screen. The atlas transfers up to 512 rows at this Android loading boundary, while
-   the incremental uploader stays at 128 rows. The desktop loading order is unchanged. No sky profiles or texture
-   levels are omitted. The mip builder uses direct 2x2 indexing for even extents with the same arithmetic as the
-   clamped path for odd or single-pixel extents.
-
-On Android the character-select screen requests the roster immediately after authentication, before constructing
-its local scene. The update loop consumes the result only after the scene exists, retaining normal cancellation,
-actor preparation and validation. Startup markers distinguish the HUD CPU preparation, atlas transfers, sky load,
-character-select scene stages, observed roster response and actor preparation/build. Overlapping intervals must not
-be added together. The sky timing split includes model reads, group construction, material creation (including
-texture decoding and transfers) and mesh work; it is not a GPU timestamp or an exhaustive breakdown.
-
-On Android, the launcher installs a platform log sink before the engine starts. `ETERVALE_BOOT` records elapsed
-monotonic milliseconds from managed Activity entry to bootstrap stages, the first completed `EndDraw`, first login
-form draw, and entry into gameplay. The login draw timestamp includes any time spent watching or skipping the intro;
-it is not a hardware display timestamp. `ETERVALE_PERF` records a sample every three seconds while the metrics
-panel is visible, using the most recent 30 frames and the scene, HUD and renderer CPU timings (which may include
-GPU-driver waits). Capture both tags with `adb logcat -v threadtime -s ETERVALE_BOOT:I ETERVALE_PERF:I`.
-The desktop console logger and rendering settings are unchanged.
-
-For Android Debug-only end-to-end tests, the ADB host can supply a one-shot request in the app-private files directory
-using `run-as`. The request is deleted before use and is never logged. The opening screen reveals the existing login
-form, the login controller uses the normal text-field rules and authentication, and character selection waits for the
-real roster preparation before entering the named character through the normal backend. No account creation or
-character creation/deletion is automated. Startup markers identify test progress; metrics are enabled automatically.
-Release builds exclude the request reader and test hooks. The host runner must use a dedicated test account, remove
-any unconsumed request on exit, and never put credentials in command arguments, logs or committed settings.
+4. `GameClient.LoadContent` loads, synchronously on the game thread: the UI font, `HudAtlas.LoadBootstrap`,
+   `PristonSkyLibrary.LoadBootstrap`, `EffectLibrary.LoadBootstrap`, `PristonAudioLibrary.LoadBootstrap`. It then
+   creates the single `GameServerConnection` (not connected yet), the `ScreenContext` and the first screen,
+   `OpeningScreen`. The `[Bootstrap]` log separates the UI, sky, effects initialization, audio and opening phases,
+   with the atlas and sky texture payloads in bytes. Effects initialization starts worker preparation; the phase is
+   not the time for all effects to finish.
 
 ### Asset discovery
 
@@ -124,16 +98,10 @@ OpeningScreen --login ok--> CharacterSelectScreen --enter world ok--> GameplaySc
 - A screen requests a transition with `Context.RequestScreen(next)`. `GameClient` stores it as pending and swaps after
   the current `Update` returns: `Dispose` old, then `Enter` new. Never swap from `Draw`.
 - `OpeningScreen`: cinematic (`StartImage/Opening/Map/stage.smd` and its camera path); any key or the end of the
-  cinematic reveals the login form. On Android, a tap anywhere in the cinematic also reveals login on release; an
-  on-screen hint explains this. If login is revealed while a finger is down, input waits for its release.
-  `OpeningLoginController` starts `IGameBackend.LoginAsync` and polls the task each frame. The server accepts one
-  login per connection, so when `IGameBackend.RequiresNewConnection` is set (a login
+  cinematic reveals the login form. `OpeningLoginController` starts `IGameBackend.LoginAsync` and polls the task each
+  frame. The server accepts one login per connection, so when `IGameBackend.RequiresNewConnection` is set (a login
   succeeded or the connection closed) the controller first calls `ScreenContext.RenewBackend`: `GameClient` installs a
   new `GameServerConnection` and disposes the old one off the game thread.
-  On Android, `LoginLayout` uses a compact form in the top 45% of the drawable, leaving room for a docked IME below.
-  Drawing and hit testing use the same layout; opening or closing the keyboard does not move the fields. The Android
-  IME is requested through SDL and remains controlled by the system, including its size and floating or split modes.
-  Starting authentication or leaving login requests that the IME close. Other platforms retain the classic login panel.
 - `CharacterSelectScreen`: sub-states `CharacterSelect`, `RaceSelect`, `JobSelect`, `FaceSelect`, `Name`. The roster
   shows each character in its armour, empty-handed; the hovered one's box lists name, level, tribe and class, with its
   clan on a line above them for a character in one (the list's `ClanName`). `CharacterSelectCamera` dollies along the original's rail (300 to
@@ -144,9 +112,9 @@ OpeningScreen --login ok--> CharacterSelectScreen --enter world ok--> GameplaySc
   field code, spawn x/z, tier, hair) and requests `GameplayScreen`. The Exit button returns to `OpeningScreen`; the next
   login opens a new connection.
 - `GameplayScreen` has no transition out; leaving it means quitting.
-- Escape: `Game1` calls `GameClient.HandleEscape` -> `GameScreen.HandleEscape`. In gameplay, Escape closes
-  open HUD panels; when none is open, it opens Settings. The system Exit action and the normal window close still
-  exit the game. While a display change awaits confirmation, Escape reverts it and Enter confirms it instead.
+- Escape: `Game1` calls `GameClient.HandleEscape` -> `GameScreen.HandleEscape`. `GameplayScreen` closes the open HUD
+  panels (`GameplayHud.ClosePanel`) and returns true if anything was open; every other case exits the game. While a
+  display change awaits confirmation, Escape reverts it and Enter confirms it instead.
 
 ### Shutdown
 
@@ -170,10 +138,6 @@ keys, `GameScene.Update`, copy the scene's selected target back to the HUD.
 `GameScene.Update` order: NPC audio, equipment presentation, transient effects, field audio, one streaming upload step,
 `DrainPresence`, skills, `UpdatePlayerInput` (picking, prediction, NPC approach, loot, attack approach), hover target
 selection, warps, streaming scan, camera, renderer, movement report.
-Android's periodic `Scene allocation last bytes` line splits the last scene update into early work (audio, monster
-presentation and field publication), presence, floor and skill effects, player input and target selection, warps and
-streaming, camera, renderer, and movement reporting. It measures managed bytes on the game thread, not averages.
-Monster presentation and sound tracking, positional ambience, and gate scans traverse existing lists by index.
 
 `GameplayScreen.Draw` order: `GameplayHud.RenderPortrait` (must be first: it binds its own render target, which discards
 the back buffer), clear, `GameScene.Draw` (renderer, effects, `ComposeScene`), ground loot labels, floating combat text,
@@ -411,9 +375,7 @@ The client owns its own locomotion; the server validates and corrects.
 
 ## Field streaming
 
-The active field is the loaded field with the highest floor under the player. The scene caches the ordered neighbour
-list for the current field definition and catalog, refreshing it when either changes; distance and residency decisions
-are still made on each scan. Every 8 frames `ScanStreaming` requests
+The active field is the loaded field with the highest floor under the player. Every 8 frames `ScanStreaming` requests
 neighbours whose gate seam, or warp-gate destinations whose gate, is within 1024 units, or ahead of a move target
 within `PrefetchDistance(speed)` (1400 to 4500 units); fields beyond `RetentionDistance` (prefetch + 1200) unload, except a destination `PrepareField` asked for in
 the last 10 s. The streamer keeps at most one neighbour in flight (preparing or uploading). A destination requested by
@@ -439,7 +401,7 @@ destination. Renderer side of stage publication: [rendering.md](rendering.md).
 | `F1`-`F8` | `HudSkillBindings` | Select a skill shortcut; while pressing a skill in the tree, bind it ([skills.md](skills.md)) |
 | `Enter`, `Page Up`/`Page Down`, `Up`/`Down` | `HudChat.Update` | Open the chat input or send its line, scroll the chat, recall commands; while typing, HUD, binding, debug and motion keys and the `A` labels are suppressed |
 | `Esc` | `Game1` | Close the chat window first, then HUD panels, else quit |
-| `F9` or Android `MENU` → `METRICAS` | `GameClient.ToggleDiagnostics` | Show or hide the same diagnostics overlay (frame rate and timing, the screen's status; `GameClient.Diagnostics`); on Android the text is centred and scaled down when needed to fit the viewport |
+| `F9` | `Game1.Update` | Show or hide the diagnostics overlay (frame rate and timing, the screen's status; `GameClient.Diagnostics`) |
 | `Ctrl+F3` / `Ctrl+F5` / `Ctrl+F10` | `GameplayScreen.UpdateDebugKeys` | Add the render stats to the F9 diagnostics / toggle shadows / cycle `PristonDebugView` |
 | `Ctrl+1`..`Ctrl+7` | `GameplayScreen.UpdateMotionKeys` | Force Stand, Walk, Run, Attack, Damage, Dead, Skill on the local avatar |
 | Arrow keys (action field) | `GameScene.UpdateActionKeys` | Walk along x (left, right) and z (up, down), diagonals included; left or right pressed again within 500 ms of letting it go dashes (runs) until released or turned; letting go stops the walk and the attack; walking into another player (within 16 of the next step and of its height, nearer there than before; `RemoteEntityManager.FindPlayerBumped`) stops there and makes it the target, its trade, party and friend buttons shown once a bump; walking away always goes |
@@ -461,60 +423,18 @@ master, a message box) holds the player: `GameScene.MovementLocked` stops a walk
 Keys are polled with `Keyboard.GetState()` and edge-detected against the previous frame per consumer. Typed characters
 come from the window's text input (`Game1` to `GameClient.TypeCharacter` to `ScreenContext.TypedText`) and reach
 `TextInputField` on the login and name forms and the chat input line.
-Mobile virtual keys are merged with physical keys using reusable buffers indexed by the number of distinct keys.
-The first merge for a new key count may allocate; subsequent merges reuse that buffer. Each returned keyboard
-snapshot owns its bit fields and can be retained for edge detection without aliasing the buffer.
-
-Android performance logging reports `Update allocation last bytes` for the last gameplay update, split into
-preparation, mobile input and its actions, HUD, HUD-to-scene state and debug keys, scene update, and final state
-copy. These are game-thread byte deltas, not frame-window averages; work outside `GameplayScreen.Update` is not
-included. The line is emitted alongside the existing periodic GPU diagnostics, not on every update.
-
-## Android startup and resource preparation
-
-The Android launcher waits for SDL's configured, valid surface with a bounded timeout instead of sleeping for a
-fixed interval. A process-wide guard prevents overlapping game loops. The classic sky shares immutable runtime
-materials between tinted layers and prepares texture requests in small batches using at most two sky-bootstrap
-CPU decoders; GPU resources are created on the game thread. Live-streaming texture concurrency is unchanged.
-Concurrent asset-cache lookups share one parse per resolved key; a failed parse is removed so later calls may retry.
-The preserved physical sky-view target is reused only for identical packed sun and moon inputs. Cloud updates and
-all graphics-quality settings remain unchanged.
+An Android host supplies `IClientPlatformInput` on the game thread. `TouchPointer` adapts one direct contact to the
+existing pointer consumers, preserving down/up edges and drawable coordinates. Screen changes discard queued touches
+and text. Login fields explicitly request the native keyboard when tapped; a desktop host has no platform adapter.
 
 ## HUD and windows
 
-Android hides both the native mouse pointer and the game-drawn cursor, and skips loading cursor textures.
-Touch picking, target cycling, joystick controls and desktop cursor rendering are unchanged.
-
-On Android the original central HUD art, gauges, clock, skill sockets and potion belt are drawn without the classic side
-menu. The central block can be moved as a unit in the mobile HUD editor. While editing, a 16-unit logical grid is shown;
-dragged controls snap their centers to the nearest available grid intersection inside the 48-unit horizontal and
-24-unit vertical safety margins. If the control cannot fit on that grid, the margin is relaxed to keep it on screen.
-Saved normalized centers remain unchanged until a control is moved; loading or rotating does not resnap them.
-Mobile control lookups reuse cached role names and shortcut labels; pressed-state checks iterate the existing finger
-collection without allocating predicates. The saved position keys and the drawing and hit-test order are unchanged.
-Visible quick controls take input before the minimap and central block, including while editing. The two round sticks
-control movement and camera orbit independently; the former camera-mode switch is no longer shown. Dragging the world
-orbits the camera, a two-world-finger gesture zooms, and a short tap selects an entity or drop without initiating pickup.
-ALVO cycles enemies; ITENS cycles nearby grounded drops by distance and ID, and LOOT confirms the highlighted drop.
-If no drop is selected, LOOT selects the nearest candidate first. A missing drop clears selection without picking a
-replacement. Pickup keeps existing reachability checks, modal locks and server validation. Quick controls have circular
-hit areas. Old camera-mode and drag-button positions are ignored; other saved positions remain. Its potion slots and the separate editable P1–P3
-buttons send the existing 1–3 belt commands when tapped in the world. In the normal skill window, tapping a learned
-active skill selects a compatible socket (right preferred); tapping F1–F8 above the window assigns the selected skill.
-Closing the window returns the normal function-key controls, which select their assigned skill. The existing attack and
-skill buttons activate the left and right sockets respectively. Touch shortcut assignments are saved per character name and class in `mobile-skill-shortcuts.json` beside the
-Android client settings. The file is loaded before the game loop, restored after learned skills synchronize, and
-written atomically off the game thread after a successful assignment. Rebinding a skill removes its previous key from
-both the active and saved table. Unknown, unlearned or incompatible entries are not restored. The desktop is unchanged. The Android inventory, status and skill windows are centered horizontally and vertically in logical HUD coordinates.
-While the inventory is visible, its original belt and central HUD move with the window; the saved mobile HUD position
-is not overwritten. Drawing, item placement, warehouse placement, attribute buttons, skill nodes, close buttons and
-hit testing share the centered window origin. The F1–F8 assignment row sits above the centered skill window.
-The desktop HUD is unchanged.
-
-- Layout: the HUD is authored in 800x600 logical units. `HudLayout.Create` picks the largest integer scale that fits;
+- Layout: the HUD is authored in 800x600 logical units. On desktop `HudLayout.Create` picks the largest integer scale that fits;
+  the mobile gameplay host uses a fractional fit and centered panels with a large Back control;
   bottom-anchored elements move down by `BottomOffset`, right-anchored ones right by `RightOffset`. Convert the mouse
-  with `HudLayout.ToLogical`.
-- `HudPainter` draws original sprites at the integer scale with point sampling and queues text into a linear-filtered
+  with `HudLayout.ToLogical`. The mobile minimap uses a persisted independent offset, with shared drawing and touch bounds.
+  Mobile diagnostics are horizontally centered within inset viewport bounds.
+- `HudPainter` draws original sprites at the layout scale with point sampling and queues text into a linear-filtered
   pass; call `Flush` before drawing a layer that must cover earlier text.
 - Draw order (`GameplayHud.Draw`): drop names, name plates, speech bubbles, minimap, target frame, chat window (shrunk while a side window is
   open), status / skills / inventory windows (they share one screen area; opening one closes the others, `OpenOnly`),
@@ -523,6 +443,8 @@ The desktop HUD is unchanged.
 - Server results reach the HUD as counters: controllers increment `Completions` and set `Message` and `LastOk`;
   `ForwardMessages` shows each new refusal once as a notice and each confirmation as a chat server line; skill notices
   go to the chat, quest hints to its assistant tab ([chat-and-gm.md](chat-and-gm.md#client-chat-window)).
+  A refused mobile inventory reply logs its action, expected and reply revisions, slot, destination, item kind,
+  catalog key and the costume page shown when the request was sent. It does not log accounts or unique item identities.
 - Inventory (`HudInventoryController`), carried as in the original: a left click picks an item up (an equipped one is
   taken off first; nothing is picked up while the player swings or casts) and it follows the cursor, centred; the next
   click sets it down where `HudInventoryPlacement` says: on the bag as `HudGridPlacement` (the original's 22-pixel item
@@ -576,6 +498,12 @@ The desktop HUD is unchanged.
   button stays dark with red help where the server's `RestartOffer` says the field restart is closed (nothing in the
   castle field). The town is chosen after 20 s open; a refused or busy answer opens it again, a stored exit quits the
   game. The scene (`GameScene.Restart.cs`) keeps the last offer and sends `RestartAsync`.
+- Costume page (`HudInventoryLayout.CostumeButton`, the shipped `Inven.bmp`'s third button at (502, 525)): a click shows
+  or hides it (`HudInventoryController.CostumePage`); `Inven/CArrow.bmp` lights the button while it shows or under the
+  pointer, with the `Costume.bmp` label. The page is the server's `PlayerCharacter.CostumeShown`
+  (`InventoryAction.ShowCostume`): shown, the character wears the costume's body for everyone, hidden the armour's. The
+  page draws `Inven/Costume-UI.bmp` at (572, 431) over the weapon, armour and off-hand boxes, which it hides (`HudInventoryLayout.ShowsSlot`), and its middle box is the costume slot, at the
+  armour slot's place: a costume is worn there by setting it down or with a right click.
 - Side buttons (`HudInventoryLayout.PageButton`, `PairButton`): the bag page A/B under the bag at (26, 572) and
   (48, 572), and the weapon pair A/B at (524, 525) and (546, 525) (the shipped `Inven.bmp`'s place, 5 pixels right of and
   11 below the original's table); `LeftArrow.bmp`/`RightArrow.bmp` light the shown page and the held pair, and the
@@ -949,8 +877,11 @@ The desktop HUD is unchanged.
   abort character entry or remote-player preparation. An
   armour or robe wears the body of its catalog ordinal (`ArmorSlots`: ordinals from 26 sit sixteen slots further, so
   DA126-129 wear the 25th-28th bodies, DA301/401 the 29th, DA302-304/402-404 the 30th-32nd and DA131+ the costume
-  bodies) from its class row (A, B, C, D, mA, mB, mC, mD, E, mE, f; 75 slots each); premium costumes (`CA`) keep the
-  class body and wear wings, and an armour missing from `ArmorSlots` keeps the class body. The phantoms, daggers and
+  bodies) from its class row (A, B, C, D, mA, mB, mC, mD, E, mE, f; 80 slots each). A worn costume with a body draws
+  it over the armour's: after the original's 75 slots come the wedding (DA156/157), Chinese (DA158/159), kimono
+  (DA160/161) and Korean (DA164/165) families, the robes' too, and Hopy's and Cupy's (CA547/548/647/648), each class
+  row its own; other premium costumes keep the armour's body and wear wings, and an armour missing from `ArmorSlots`
+  keeps the class body. The phantoms, daggers and
   vambraces use the Shaman's, the Assassin's and the Martial Artist's motion indices (phantoms 101-129 and 151-153 from
   261, daggers from 293, vambraces 101-137 from 325). The Assassin holds a dagger in each hand (`Bip weapon01` and
   `Bip weapon05`) and hangs the two on `Bip in07` and `Bip in08` in a village; the Martial Artist wears a vambrace on
@@ -1087,21 +1018,3 @@ budget; never read files in `Update`/`Draw` after `BeginRemotePresence`. Resolve
 - [protocol.md](protocol.md) — opcodes, packets, framing and TLS.
 - [application.md](application.md), [server.md](server.md) — the authority behind each request.
 - [testing.md](testing.md) — regression runner and capture probes.
-
-## Gameplay usability (Fedora phase 1)
-
-- Desktop Settings has three pages: display/audio; graphics and camera; and a read-only mouse/keyboard reference.
-  Android has a graphics page (scene resolution and realistic sky/shadows) and a preferences page (audio, language,
-  target/nameplates and camera). The optional scenery-collision toggle affects only the camera.
-- The level guide's transient notice sits below the top-left quest information.
-- Actor selection uses torso pick volumes; ground-item labels take precedence over overlapping 3D item bounds.
-  Ground navigation ignores floors not reachable from the current surface.
-- The optional streaming trace reports portal/seam distances when unloading a neighbouring field. It changes no
-  loading distances, movement physics or authoritative warp behaviour.
-
-Debug Android regression requests optionally contain a fourth line selecting rotation, graphics, pacing, performance
-or mobile_graphics (the six combinations of three scene scales and two sky/shadow states). The presentation boundary
-runs fixed-duration cases with normal settings application and confirmation, without saving scenario overrides. The
-baseline is restored after the last case. No credentials are stored in the APK.
-
-Android starts directly at the 2D login screen, without loading the opening cinematic. Desktop retains the cinematic. The Android startup milestone remains login_first_draw.

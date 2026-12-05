@@ -33,7 +33,6 @@ public sealed partial class GameScene
 {
     public void LoadEntered(string assetRoot, EnteredCharacter entered)
     {
-        EquipmentVisuals.SetCostumeCatalog(CostumeVisualCatalog.Load(assetRoot, _log));
         if (!_worldCatalog.TryGetFieldByCode(entered.FieldCode, out var field))
             field = _worldCatalog.Ricarten;
 
@@ -85,7 +84,7 @@ public sealed partial class GameScene
 
         _renderer.ClearActors();
         AddPlayerActors(assetRoot, entered?.FaceIndex ?? 0, entered?.Tier ?? 0, entered?.HairIndex ?? 0);
-        QueueModernForest(loaded);
+        _renderer.LogInitialWorldTextureSummary();
 
         _camera = new PristonCamera(_playerBody.Position, _playerForward, ToCameraSettings(field.Camera));
         Status = $"Loaded {field.Name}: {loaded.Stage.Vertices.Count} vertices, {loaded.Stage.Faces.Count} faces, " +
@@ -97,7 +96,7 @@ public sealed partial class GameScene
     {
         if (_renderer != null)
             return;
-        _renderer = new PristonRenderer(_graphicsDevice, _content, _log, _presentation) { Sky = _sky, FieldSky = true };
+        _renderer = new PristonRenderer(_graphicsDevice, _content, _log, _presentation, cookedAssetRoot: _assetRoot) { Sky = _sky, FieldSky = true };
         _actorScene = new RendererActorScene(_renderer);
         CreateSkillPresentation();
         CreateItemEffects();
@@ -105,7 +104,6 @@ public sealed partial class GameScene
         var actorScene = _actorScene;
         _playerComposer = new PlayerActorComposer(actorScene, _actorLoader);
         _monsterComposer = new ModelActorComposer(actorScene, _actorLoader);
-        _mobileDropId = Guid.Empty;
         _groundLoot = new GroundLootPresentation(actorScene, _actorLoader, _assetRoot, _log);
         _lootInteraction = new GroundLootInteraction(ApplyInventoryAsync, _log, drop => _fieldAudio?.PlayItem(drop.CatalogKey, drop.Gold),
             drop => PickupToCursor?.Invoke(drop.ItemCode) == true, (ok, revision) => PickupToCursorAnswered?.Invoke(ok, revision));
@@ -114,11 +112,6 @@ public sealed partial class GameScene
 
     private void RequestField(FieldDef field, bool priority = false)
     {
-        // ETERVALE_ANDROID_STREAMING_V8: campo atual + 1 vizinho. Teleporte explicito tem prioridade.
-        // Se o campo anterior ainda esta presente, aguardar a sua libertacao.
-        if (OperatingSystem.IsAndroid() && !priority && _fields.Count >= 2)
-            return;
-
         if (!IsLoaded(field.Id))
         {
             if (priority)
@@ -152,18 +145,13 @@ public sealed partial class GameScene
             .Select(_reader.ReadModel)
             .ToArray();
         var collision = new PristonCollisionWorld(stage);
-        var modernScenery = ModernForestOverlay.Prepare(assetRoot, stage.Path, _log);
         ConfigureFieldLighting(field.Lighting);
         var handle = _renderer.AddStage(stage, animationModels);
-        return new LoadedField(field, stage, collision, handle, modernScenery);
+        return new LoadedField(field, stage, collision, handle);
     }
 
     private void UnloadAllFields()
     {
-        foreach (var field in _fields)
-        {
-            ReleaseModernForest(field);
-        }
         foreach (var field in _fields)
             _renderer.RemoveStage(field.RenderHandle);
         _fields.Clear();
@@ -189,8 +177,6 @@ public sealed partial class GameScene
         ScanStreaming();
     }
 
-    private readonly FieldNeighbourCache _streamNeighbours = new();
-
     private void ScanStreaming()
     {
         var active = _activeField.Definition;
@@ -198,10 +184,8 @@ public sealed partial class GameScene
         Vector2? movementTarget = _hasMoveTarget ? _moveTarget : null;
         var movementSpeed = _hasMoveTarget ? MovementSpeed(_runMode) : 0f;
         var disconnect = FieldStreamingPolicy.RetentionDistance(movementSpeed);
-        var neighbours = _streamNeighbours.Get(_worldCatalog, active);
-        for (var index = 0; index < neighbours.Count; index++)
+        foreach (var neighbour in _worldCatalog.Neighbours(active))
         {
-            var neighbour = neighbours[index];
             if (IsLoaded(neighbour.Id))
             {
                 continue;
@@ -214,9 +198,8 @@ public sealed partial class GameScene
             }
         }
 
-        for (var warpIndex = 0; warpIndex < active.WarpGates.Count; warpIndex++)
+        foreach (var warp in active.WarpGates)
         {
-            var warp = active.WarpGates[warpIndex];
             var point = WorldSpace.Planar(warp.X, warp.Z);
             if (!WingGates.IsStone(warp)
                 && FieldStreamingPolicy.ShouldPrefetch(player, movementTarget, point, movementSpeed)
@@ -236,9 +219,8 @@ public sealed partial class GameScene
 
             var keep = TryGateSeam(active, field.Definition, out var seam) && Vector2.DistanceSquared(player, seam) < disconnect * disconnect
                 || field.Definition.Id == _preparedDestinationId && _skillClockMs < _preparedDestinationUntilMs;
-            for (var warpIndex = 0; warpIndex < active.WarpGates.Count; warpIndex++)
+            foreach (var warp in active.WarpGates)
             {
-                var warp = active.WarpGates[warpIndex];
                 if (warp.DestinationFieldId == field.Definition.Id
                     && Vector2.DistanceSquared(player, WorldSpace.Planar(warp.X, warp.Z)) < disconnect * disconnect)
                 {
@@ -248,24 +230,7 @@ public sealed partial class GameScene
 
             if (!keep)
             {
-                // Diagnostic only: show which retention boundary caused this unload.
-                var seamDistance = TryGateSeam(active, field.Definition, out var traceSeam)
-                    ? Vector2.Distance(player, traceSeam) : -1f;
-                var nearestWarpDistance = float.MaxValue;
-                for (var warpIndex = 0; warpIndex < active.WarpGates.Count; warpIndex++)
-                {
-                    var warp = active.WarpGates[warpIndex];
-                    if (warp.DestinationFieldId == field.Definition.Id)
-                    {
-                        nearestWarpDistance = MathF.Min(nearestWarpDistance,
-                            Vector2.Distance(player, WorldSpace.Planar(warp.X, warp.Z)));
-                    }
-                }
-
-                _log.Info($"[Stream] unload {field.Definition.Id} (walked away from {active.Id}); " +
-                    $"position=({player.X:F0},{player.Y:F0}), seam={seamDistance:F0}, " +
-                    $"warp={(nearestWarpDistance == float.MaxValue ? -1f : nearestWarpDistance):F0}, " +
-                    $"retention={disconnect:F0}, moving={_hasMoveTarget}.");
+                _log.Info($"[Stream] unload {field.Definition.Id} (walked away from {active.Id}).");
                 UnloadField(field);
             }
         }
@@ -296,9 +261,6 @@ public sealed partial class GameScene
     {
         if (_activeField == field)
             return;
-        // ETERVALE_ANDROID_MAP_PREFETCH_V29: sinalizar quando o novo mapa passa efetivamente a ativo.
-        if (OperatingSystem.IsAndroid())
-            _log.Info($"[MapLoad] active {_activeField?.Definition.Id ?? "none"} -> {field.Definition.Id}; resident={_fields.Count}");
         _activeField = field;
         _currentField = field.Definition;
         SnapWeatherToField();
@@ -343,7 +305,6 @@ public sealed partial class GameScene
 
     private void UnloadField(LoadedField field)
     {
-        ReleaseModernForest(field);
         _renderer.RemoveStage(field.RenderHandle);
         _fields.Remove(field);
         InvalidateGround();

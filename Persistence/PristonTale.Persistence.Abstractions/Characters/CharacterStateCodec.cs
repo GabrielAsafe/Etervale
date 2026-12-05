@@ -31,9 +31,10 @@ public sealed record SavedItem(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Link = null);
 
 // ActiveSide: the bag page shown (inventory) or the weapon pair held (equipment); Hidden items are on the other side.
+// CostumeShown (equipment): the worn costume shows over the armour.
 public sealed record SavedItems(int Version, SavedItem[] Items, long Revision = 0, AppliedInventoryOperation[]? Operations = null,
     AppliedServiceOperation[]? ServiceOperations = null, int ActiveSide = 0, Simulation.PersonalShops.AppliedShopPurchase[]? ShopPurchases = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid CostumeItemId = default);
+    bool CostumeShown = false);
 public sealed record SavedSkill(uint Code, int Rank, int Uses = 0);
 public sealed record SavedSkills(int Version, int Points, int ElitePoints, SavedSkill[] Skills,
     long Revision = 0, AppliedProgressionOperation[]? Operations = null);
@@ -47,8 +48,7 @@ public static class CharacterStateCodec
         MaxDepth = 16
     };
 
-    public static void Restore(PlayerCharacter character, CharacterRecord record, ItemCatalog catalog,
-        CostumeCatalog? costumes = null)
+    public static void Restore(PlayerCharacter character, CharacterRecord record, ItemCatalog catalog)
     {
         var inventory = ReadItems(record.Inventory, JsonValueKind.Array);
         var equipment = ReadEquipment(record.Equipment);
@@ -73,21 +73,13 @@ public static class CharacterStateCodec
             }
         }
 
+        var costumeShown = equipment.CostumeShown;
         foreach (var saved in equipment.Items)
         {
             var item = RestoreItem(saved, catalog, identities);
             if (!saved.Slot.HasValue || saved.Anchor != -1)
             {
                 throw new InvalidDataException("Invalid saved equipment.");
-            }
-
-            // Older builds could equip Hopy as real armour. Preserve that item in a bag
-            // rather than failing character login after the new equip rule is enforced.
-            if (CostumeCatalog.IsExclusiveCosmeticKey(item.Definition.CatalogKey))
-            {
-                if (!character.Inventory.TryAdd(item) && !character.HiddenBag.TryAdd(item))
-                    throw new InvalidDataException("No room to migrate previously equipped costume.");
-                continue;
             }
 
             if (saved.Hidden)
@@ -100,13 +92,17 @@ public static class CharacterStateCodec
                 continue;
             }
 
-            if (character.GetEquipped(saved.Slot.Value) is not null || !character.CanHold(saved.Slot.Value, item))
+            var slot = SavedSlot(saved.Slot.Value, item.Definition);
+            costumeShown |= slot != saved.Slot.Value;
+            if (character.GetEquipped(slot) is not null || !character.CanHold(slot, item))
             {
                 throw new InvalidDataException("Invalid saved equipment.");
             }
 
-            character.Equip(saved.Slot.Value, item);
+            character.Equip(slot, item);
         }
+
+        character.RestoreCostumeShown(costumeShown);
 
         foreach (var saved in inventory.Items.Where(static saved => saved.QuestBox is not null))
         {
@@ -142,10 +138,12 @@ public static class CharacterStateCodec
         character.RestoreServiceHistory(inventory.ServiceOperations ?? []);
         character.RestorePurchaseHistory(inventory.ShopPurchases ?? []);
         character.RestoreProgressionHistory(skills.Revision, skills.Operations ?? []);
-        character.RestoreCostume(inventory.CostumeItemId, costumes);
     }
 
-    public static SavedItems ReadInventory(JsonText inventory) => ReadItems(inventory, JsonValueKind.Array);
+    // A costume saved before the costume slot existed was worn in the armour slot; it goes back on in the costume slot,
+    // shown as it was.
+    public static EquipmentSlot SavedSlot(EquipmentSlot saved, ItemDefinition definition) =>
+        saved == EquipmentSlot.Armor && definition.EquipSlot == EquipmentSlot.Costume ? EquipmentSlot.Costume : saved;
 
     public static SavedItems CaptureInventory(PlayerCharacter character)
     {
@@ -160,8 +158,7 @@ public static class CharacterStateCodec
         }
 
         return new SavedItems(1, items.ToArray(), character.InventoryRevision, StoredHistory.Newest(character.InventoryOperations),
-            StoredHistory.Newest(character.ServiceOperations), character.BagPage, StoredHistory.Newest(character.ShopPurchases),
-            character.ActiveCostumeItemId());
+            StoredHistory.Newest(character.ServiceOperations), character.BagPage, StoredHistory.Newest(character.ShopPurchases));
     }
 
     public static SavedItems CaptureEquipment(PlayerCharacter character)
@@ -182,7 +179,7 @@ public static class CharacterStateCodec
             items.Add(CaptureItem(offHand, -1, EquipmentSlot.OffHand) with { Hidden = true });
         }
 
-        return new SavedItems(1, items.ToArray(), ActiveSide: character.WeaponSet);
+        return new SavedItems(1, items.ToArray(), ActiveSide: character.WeaponSet, CostumeShown: character.CostumeShown);
     }
 
     public static SavedItems ReadEquipment(JsonText equipment)

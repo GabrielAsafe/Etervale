@@ -517,9 +517,9 @@ public sealed partial class RemoteEntityManager
         }
     }
 
-    private const float MonsterPickRadius = 30f;
-    private const float PlayerPickRadius = 23f;
-    private const float NpcPickRadius = 23f;
+    private const float MonsterPickRadius = 60f;
+    private const float PlayerPickRadius = 40f;
+    private const float NpcPickRadius = 40f;
 
     private static float PickRadius(EntityKind kind) => kind switch
     {
@@ -601,7 +601,7 @@ public sealed partial class RemoteEntityManager
             var radius = PickRadius(entity.Kind);
             if (radius <= 0f)
                 continue;
-            var hit = CursorPicking.IntersectActor(ray, entity.DrawnPosition, radius);
+            var hit = CursorPicking.IntersectSphere(ray, entity.DrawnPosition, radius);
             if (hit is null)
                 continue;
             if (hit.Value < bestDistance)
@@ -646,14 +646,15 @@ public sealed partial class RemoteEntityManager
         return false;
     }
 
-    // Every other player's body item ("" while unknown), whether it is shown (alive, outside a village) and its model yaw.
+    // Every other player's costume ("" for none or while unknown), whether it is shown (alive, outside a village) and its
+    // model yaw.
     public void ForEachWearer(Action<ulong, string, bool, float> visit)
     {
         foreach (var (entityId, appearance) in _playerAppearances)
         {
             if (_entities.TryGetValue(entityId, out var entity) && entity is RemoteEntity)
             {
-                visit(entityId, appearance.ArmorKey, !entity.IsDead && !appearance.InVillage, entity.RenderFacing);
+                visit(entityId, appearance.CostumeKey, !entity.IsDead && !appearance.InVillage, entity.RenderFacing);
             }
         }
     }
@@ -782,56 +783,78 @@ public sealed partial class RemoteEntityManager
         return false;
     }
 
-    // ETERVALE_MOBILE_TARGET_LOOT_V28: enumeração determinística, somente monstros vivos e não invocações.
-    // Não altera o combate nem faz pedidos de rede; chamado apenas ao pressionar ALVO/ATACAR.
-    internal ulong NextMobileMonster(ulong selected, XnaVector3 playerPosition)
-    {
-        var candidates = new List<(ulong Id, float Distance)>();
-        foreach (var (id, entity) in _entities)
-        {
-            if (id==_selfEntityId || entity.Kind!=EntityKind.Monster || entity.IsDead || _summonOwners.ContainsKey(id))
-                continue;
-            var distance=XnaVector3.DistanceSquared(entity.DrawnPosition,playerPosition);
-            if (float.IsFinite(distance)) candidates.Add((id,distance));
-        }
-        if (candidates.Count==0) return 0;
-        candidates.Sort((a,b) =>
-        {
-            var order=a.Distance.CompareTo(b.Distance);
-            return order!=0 ? order : a.Id.CompareTo(b.Id);
-        });
-        for (int i=0;i<candidates.Count;i++)
-            if (candidates[i].Id==selected) return candidates[(i+1)%candidates.Count].Id;
-        return candidates[0].Id;
-    }
-
-    // ETERVALE_MOBILE_HUD_EDITOR_V33: encontra NPC carregado e vivo mais próximo.
-    internal ulong NearestMobileNpc(XnaVector3 origin,float maxDistance)
-    {
-        var nearest=maxDistance*maxDistance;
-        ulong selected=0;
-        foreach(var (id,entity) in _entities)
-        {
-            if(entity.Kind!=EntityKind.Npc || entity.IsDead || id==_selfEntityId)continue;
-            var at=entity.DrawnPosition;
-            if(MathF.Abs(at.Y-origin.Y)>96f)continue;
-            var dx=at.X-origin.X;
-            var dz=at.Z-origin.Z;
-            var squared=dx*dx+dz*dz;
-            if(squared>=nearest)continue;
-            nearest=squared;
-            selected=id;
-        }
-        return selected;
-    }
-
-    internal bool TryGetMobileTarget(ulong entityId, out EntityKind kind)
+    internal bool TryGetMobileTarget(ulong id, out EntityKind kind)
     {
         kind = EntityKind.None;
-        if (entityId == SelfEntityId || !_entities.TryGetValue(entityId, out var entity) || entity.IsDead || _summonOwners.ContainsKey(entityId))
+        if (id == SelfEntityId || !_entities.TryGetValue(id, out var entity) || entity.IsDead || _summonOwners.ContainsKey(id))
+        {
             return false;
+        }
         kind = entity.Kind;
         return true;
+    }
+
+    internal ulong NextMobileMonster(ulong selected, XnaVector3 origin)
+    {
+        var selectedDistance = float.PositiveInfinity;
+        if (TryGetMobileTarget(selected, out var kind) && kind == EntityKind.Monster)
+        {
+            selectedDistance = XnaVector3.DistanceSquared(_entities[selected].DrawnPosition, origin);
+        }
+        var nearestDistance = float.PositiveInfinity;
+        var nextDistance = float.PositiveInfinity;
+        ulong nearest = 0, next = 0;
+        foreach (var (id, entity) in _entities)
+        {
+            if (id == SelfEntityId || entity.Kind != EntityKind.Monster || entity.IsDead || _summonOwners.ContainsKey(id))
+            {
+                continue;
+            }
+            var distance = XnaVector3.DistanceSquared(entity.DrawnPosition, origin);
+            if (!float.IsFinite(distance))
+            {
+                continue;
+            }
+            if (distance < nearestDistance || distance == nearestDistance && id < nearest)
+            {
+                nearest = id;
+                nearestDistance = distance;
+            }
+            if ((distance > selectedDistance || distance == selectedDistance && id > selected)
+                && (distance < nextDistance || distance == nextDistance && id < next))
+            {
+                next = id;
+                nextDistance = distance;
+            }
+        }
+        return next != 0 ? next : nearest;
+    }
+
+    internal ulong NearestMobileNpc(XnaVector3 origin, float maxDistance)
+    {
+        var nearest = maxDistance * maxDistance;
+        ulong selected = 0;
+        foreach (var (id, entity) in _entities)
+        {
+            if (entity.Kind != EntityKind.Npc || entity.IsDead || id == SelfEntityId)
+            {
+                continue;
+            }
+            var at = entity.DrawnPosition;
+            if (MathF.Abs(at.Y - origin.Y) > 96f)
+            {
+                continue;
+            }
+            var dx = at.X - origin.X;
+            var dz = at.Z - origin.Z;
+            var distance = dx * dx + dz * dz;
+            if (distance < nearest || distance == nearest && selected != 0 && id < selected)
+            {
+                nearest = distance;
+                selected = id;
+            }
+        }
+        return selected;
     }
 
     public bool TryGetTarget(ulong entityId, out XnaVector3 position, out bool isDead)
@@ -890,7 +913,8 @@ public sealed partial class RemoteEntityManager
             CharacterHead.Apply(defaults, appearance.Class, appearance.Tier, appearance.FaceIndex, appearance.HairIndex),
             appearance.Class, appearance.BigHead);
         uint jobMask = _classRegistry.Get(appearance.Class).Definition.MotionJobMask;
-        return EquipmentVisuals.Apply(head, appearance.ArmorKey, appearance.WeaponKey, appearance.OffHandKey, appearance.InVillage, jobMask, appearance.CostumeKey);
+        return EquipmentVisuals.Apply(head, appearance.ArmorKey, appearance.WeaponKey, appearance.OffHandKey, appearance.InVillage, jobMask,
+            appearance.CostumeKey);
     }
 
     private bool TryResolveVisuals(PlayerClass playerClass, out CharacterVisualSet visuals)

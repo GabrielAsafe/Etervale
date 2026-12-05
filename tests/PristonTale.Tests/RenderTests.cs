@@ -1,8 +1,8 @@
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
+using PristonTale.Assets;
 using PristonTale.Engine3D.Formats;
 using PristonTale.Engine3D.Rendering;
-using PristonTale.Engine3D.Rendering.Lighting;
 using PristonTale.GltfExport;
 
 namespace PristonTale.Tests;
@@ -13,32 +13,13 @@ internal static class RenderTests
     {
         yield return ("unused material catalogs do not enter streaming texture preparation", MaterialUsageAsync);
         yield return ("off-camera geometry remains eligible to cast shadows", ShadowAsync);
-        yield return ("render optimizations: floor light bounds include separated faces", FloorLightBoundsAsync);
         yield return ("static mesh preparation computes topology and normals without a GPU", MeshAsync);
-        yield return ("loading optimizations: mesh spans preserve topology and bounds without copying corners", MeshSpanAsync);
-        yield return ("apk65: static merge key keeps distinct material parameters", StaticMergeKeyAsync);
         yield return ("stage normals are smoothed across materials and faces sharing a position, not across a wall", StageNormalsAsync);
         yield return ("a stage face that is never drawn does not bend the drawn ground's normals", HiddenStageNormalsAsync);
-        yield return ("CPU image decoding handles invalid data without GPU resources", DecodeAsync);
+        yield return ("CPU image decoding handles invalid data without GPU resources and reads images masked with XOR 0x82", DecodeAsync);
         yield return ("run-length TGAs decode repeated and stored packets, plain or with the masked header", RunLengthTgaAsync);
         yield return ("UI bitmaps of 32 bits keep their coverage and skip the black key; zeroed coverage stays opaque", BmpCoverageAsync);
         yield return ("PNG export cache separates opacity variants and basename collisions", ExportAsync);
-    }
-
-    private static Task StaticMergeKeyAsync()
-    {
-        static PristonMaterialRuntime Material(float transparency, PristonMaterialDescription description, PristonMaterialLayer? layer = null,
-            PristonStageOperation operation = PristonStageOperation.Modulate) => new([], false, false, false, 0, transparency,
-                0, 0, 0, 0, false, false, false, false, 0, 0, operation, layer is null ? [] : [layer], description);
-        var description = PristonMaterialDescription.Default;
-        var key = PristonRenderer.CreateStaticMergeKey(Material(0, description));
-        Assert.True(key == PristonRenderer.CreateStaticMergeKey(Material(0, description with { })), "equal descriptions did not merge");
-        Assert.True(key != PristonRenderer.CreateStaticMergeKey(Material(0.1f, description)), "different opacity merged");
-        Assert.True(key != PristonRenderer.CreateStaticMergeKey(Material(0, description with { Roughness = 0.1f })), "different roughness merged");
-        Assert.True(key != PristonRenderer.CreateStaticMergeKey(Material(0, description, new PristonMaterialLayer(null, PristonStageOperation.Add, 0))), "different layer merged");
-        Assert.True(key != PristonRenderer.CreateStaticMergeKey(Material(0, description, operation: PristonStageOperation.Add)), "different base operation merged");
-        Assert.True(!PristonRenderer.CanMerge(Material(0, description)), "a material without a texture became mergeable");
-        return Task.CompletedTask;
     }
 
     private static Task MaterialUsageAsync()
@@ -114,30 +95,6 @@ internal static class RenderTests
         Assert.True(builder.Queue.ShadowCasters.Count == 1, "aggregate duplicated or lost the covered shadow caster");
         builder.Build([batch], [aggregate], frame, includeShadowCasters: false);
         Assert.True(builder.Queue.ShadowCasters.Count == 0, "shadow queue was rebuilt on a frame that reuses the previous maps");
-        var visible = new RenderBatch([], [], null!, material, ForceCastsShadow: true, IsSkinned: true,
-            SkinnedBounds: new BoundingBox(new Vector3(-0.1f, -0.1f, 0.2f), new Vector3(0.1f, 0.1f, 0.8f)));
-        var outside = new RenderBatch([], [], null!, material, ForceCastsShadow: true, IsSkinned: true,
-            SkinnedBounds: new BoundingBox(new Vector3(50f), new Vector3(60f)));
-        Assert.True(builder.Build([outside, visible], [], frame) == 1 && builder.Queue.Count == 1
-            && builder.Queue.ShadowCasters.Count == 2 && ReferenceEquals(builder.Queue.ShadowCasters[0].Batch, visible)
-            && ReferenceEquals(builder.Queue.ShadowCasters[1].Batch, outside), "visibility changed the sorted shadow queue");
-        Assert.True(builder.Build([outside, visible], [], frame, includeShadowCasters: false) == 1
-            && builder.Queue.Count == 1 && builder.Queue.ShadowCasters.Count == 0, "colour-only culling lost a visible batch");
-        return Task.CompletedTask;
-    }
-
-    private static Task FloorLightBoundsAsync()
-    {
-        var stage = new PristonStage("fixture.smd", [],
-            [new(new Vector3(-300, 0, -300), Color.White), new(new Vector3(-100, 0, -300), Color.White), new(new Vector3(-300, 0, -100), Color.White),
-             new(new Vector3(300, 0, 300), Color.Black), new(new Vector3(500, 0, 300), Color.Black), new(new Vector3(300, 0, 500), Color.Black)],
-            [new(0, 1, 2, -1, -1), new(3, 4, 5, -1, -1)], [], [], default);
-        var field = PristonStageLightField.Build(stage);
-        Assert.True(field.TryLightAt(new Vector3(-250, 0, -250), out var bright), "negative grid coordinates were lost");
-        Assert.True(field.TryLightAt(new Vector3(350, 0, 350), out var dark), "positive grid coordinates were lost");
-        Assert.Near(1f, bright, 0.0001f);
-        Assert.Near(0f, dark, 0.0001f);
-        Assert.True(!field.TryLightAt(Vector3.Zero, out _), "a gap between the floors gained a light sample");
         return Task.CompletedTask;
     }
 
@@ -176,22 +133,6 @@ internal static class RenderTests
         Assert.True(all[2].Y < 0.999f, $"the fixture's ramp does not bend the ground when drawn: {all[2]}");
         Assert.True(drawn[2].Y > 0.9999f, $"a hidden ramp bent the ground's corner: {drawn[2]}");
         Assert.True(drawn[3] == Vector3.Zero, "a face that is not drawn received a normal");
-        return Task.CompletedTask;
-    }
-
-    private static Task MeshSpanAsync()
-    {
-        var a = new PristonCornerVertex(Vector3.Zero, Color.White, Vector2.Zero, Vector2.One, Vector2.Zero);
-        var b = a with { Position = Vector3.UnitZ };
-        var c = a with { Position = Vector3.UnitX };
-        var corners = new List<PristonCornerVertex> { a, b, c, a, b, c };
-        var builder = new PristonGpuMeshBuilder(null!);
-        var prepared = builder.PrepareStaticMesh(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(corners));
-        Assert.True(prepared.Indices.SequenceEqual(new[] { 0, 1, 2, 0, 1, 2 }), "corner order changed");
-        Assert.True(prepared.Vertices.Length == 3 && prepared.Vertices.All(v => v.Normal == Vector3.Up), "welding or normals changed");
-        Assert.True(prepared.Bounds.Min == Vector3.Zero && prepared.Bounds.Max == new Vector3(1, 0, 1), "span bounds changed");
-        var empty = builder.PrepareStaticMesh(ReadOnlySpan<PristonCornerVertex>.Empty);
-        Assert.True(empty.Bounds.Min == Vector3.Zero && empty.Bounds.Max == Vector3.Zero && empty.Indices.Length == 0, "empty mesh changed");
         return Task.CompletedTask;
     }
 
@@ -262,6 +203,18 @@ internal static class RenderTests
         huge[14] = 255;
         huge[15] = 255;
         Assert.True(!PristonImageDecoder.Decode(huge, ".tga").IsValid, "oversized/truncated TGA accepted");
+
+        static byte[] Masked(byte[] plain)
+        {
+            var masked = (byte[])plain.Clone();
+            AssetMask.Unmask(masked);
+            return masked;
+        }
+
+        var tga = PristonImageDecoder.Decode(Masked(Tga(20, 40, 60)), ".tga");
+        Assert.True(tga.IsValid && tga.Pixels[0] == new Color(20, 40, 60, 255), "a TGA masked whole with XOR 0x82 did not decode");
+        var bmp = PristonImageDecoder.Decode(Masked(Bmp32((90, 60, 30, 255))), ".bmp");
+        Assert.True(bmp.IsValid && bmp.Pixels[0] == new Color(90, 60, 30, 255), "a BMP masked whole with XOR 0x82 did not decode");
         return Task.CompletedTask;
     }
 

@@ -50,9 +50,8 @@ public sealed partial class GameScene
         }
 
         FieldWarpGate standing = null;
-        for (var index = 0; index < _activeField.Definition.WarpGates.Count; index++)
+        foreach (var warp in _activeField.Definition.WarpGates)
         {
-            var warp = _activeField.Definition.WarpGates[index];
             if (WingGates.IsStone(warp) && OnGate(warp))
             {
                 standing = warp;

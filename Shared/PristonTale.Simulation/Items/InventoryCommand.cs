@@ -29,8 +29,9 @@ public enum InventoryAction
     DropGold,
     // A special item left in the bag into the first free box of the special item box (PlayerCharacter.TryStoreQuestItem).
     StoreQuestItem,
-    WearCostume,
-    ClearCostume
+    // Shows the worn costume over the armour (Destination 1) or the armour (0) (PlayerCharacter.TryShowCostume); ItemId is
+    // unused.
+    ShowCostume
 }
 
 public sealed record InventoryCommand(Guid OperationId, long ExpectedRevision, InventoryAction Action,
@@ -49,10 +50,10 @@ public sealed record AppliedInventoryOperation(InventoryCommand Command, long Re
 
 public static class InventoryCommands
 {
-    public static bool Apply(PlayerCharacter character, InventoryCommand command, CostumeCatalog costumes = null)
+    public static bool Apply(PlayerCharacter character, InventoryCommand command)
     {
-        var sideSwitch = command.Action is InventoryAction.SwitchBagPage or InventoryAction.SwitchWeaponSet;
-        if (command.OperationId == Guid.Empty || command.ItemId == Guid.Empty && !sideSwitch && command.Action != InventoryAction.ClearCostume || !Enum.IsDefined(command.Action)
+        var sideSwitch = command.Action is InventoryAction.SwitchBagPage or InventoryAction.SwitchWeaponSet or InventoryAction.ShowCostume;
+        if (command.OperationId == Guid.Empty || command.ItemId == Guid.Empty && !sideSwitch || !Enum.IsDefined(command.Action)
             || command.ExpectedRevision != character.InventoryRevision)
         {
             return false;
@@ -68,8 +69,6 @@ public static class InventoryCommands
             InventoryAction.Split => character.Inventory.TrySplit(anchor, command.Destination, command.Count),
             InventoryAction.Merge => character.Inventory.TryMerge(anchor, command.Destination),
             InventoryAction.Swap => character.Inventory.TrySwap(anchor, command.Destination),
-            // Server authoritative: Hopy items cannot be equipped in the real armour slot.
-            InventoryAction.Equip when IsHopyCostume(character, anchor) => false,
             InventoryAction.Equip => Fitted(character, character.TryEquipFromInventory(anchor, command.Slot)),
             InventoryAction.Unequip => character.GetEquipped(command.Slot)?.InstanceId == command.ItemId && Fitted(character, character.TryUnequip(command.Slot)),
             InventoryAction.ConsumePotion => command.Count == 1 && character.Life > 0 && (anchor >= 0
@@ -80,16 +79,9 @@ public static class InventoryCommands
             InventoryAction.BeltTake => character.TryTakeFromBelt(command.ItemId, command.Destination),
             InventoryAction.SwitchBagPage => character.TrySwitchBagPage(command.Destination, command.ItemId),
             InventoryAction.SwitchWeaponSet => Fitted(character, character.TrySwitchWeaponSet(command.Destination)),
-            InventoryAction.WearCostume => character.TryWearCostume(command.ItemId, costumes ?? CostumeCatalog.Empty),
-            InventoryAction.ClearCostume => character.TryClearCostume(),
+            InventoryAction.ShowCostume => command.Destination is 0 or 1 && character.TryShowCostume(command.Destination == 1),
             _ => false
         };
-    }
-
-    private static bool IsHopyCostume(PlayerCharacter character, int anchor)
-    {
-        var key = anchor >= 0 ? character.Inventory[anchor]?.Definition.CatalogKey : null;
-        return CostumeItemPolicy.IsCosmetic(key);
     }
 
     // Gear changes the potion space, which the belt then fits (only after a change that went through).

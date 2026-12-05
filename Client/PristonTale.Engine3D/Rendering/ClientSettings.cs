@@ -56,10 +56,22 @@ public sealed record ClientSettings
     public int MaxFps { get; init; }
     public int BackgroundMaxFps { get; init; } = 30;
     public float UiScale { get; init; } = 1f;
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public MobileResolution MobileResolution { get; init; }
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public bool MobileRealisticSky { get; init; }
+    public int SceneScalePercent { get; init; } = 100;
+    public bool PerformanceTelemetry { get; init; }
+    public float MobileLeftX { get; init; }
+    public float MobileLeftY { get; init; }
+    public float MobileRightX { get; init; }
+    public float MobileRightY { get; init; }
+    public int MobileControlSize { get; init; } = 100;
+    public int MobileControlOpacity { get; init; } = 100;
+    public bool MobileLeftHanded { get; init; }
+    public MobileControlPositions MobilePositions { get; init; }
+
+    public static int ValidMobileSize(int value) => value is 80 or 90 or 100 ? value : 100;
+    public static int ValidMobileOpacity(int value) => value is 40 or 55 or 70 or 85 or 100 ? value : 100;
+
+    public static float ValidMobileOffset(float value) => float.IsFinite(value) ? Math.Clamp(value, -1f, 1f) : 0f;
+
     public int MultiSampleCount { get; init; } = 4;
     public int ShadowMapSize { get; init; } = 4096;
     // Cube faces of the lamp shadows (the nearest LampShadowCount lamps, 0, 2 or 4), in pixels.
@@ -80,8 +92,6 @@ public sealed record ClientSettings
     // Classic: the name boxes over monsters and NPCs use the speech bubble frame and the HUD text size, and a monster's
     // life bar shows while the cursor is on it; otherwise a compact box, the bar once the monster was clicked or attacked.
     public bool ClassicNamePlates { get; init; }
-    // Only camera scenery sweep; server-authoritative player collision is unchanged.
-    public bool CameraSceneryCollision { get; init; } = true;
     // The level guide's notice on reaching a level it has a guide for (its On/Off switch in the guide window).
     public bool LevelGuide { get; init; } = true;
     // The weather the server sends: clouds, rain, lightning and their sounds; off keeps the sky clear.
@@ -116,28 +126,30 @@ public sealed record ClientSettings
     // Ground-truth ambient occlusion and screen-space contact shadows from a depth pre-pass (not with MSAA).
     public bool AmbientOcclusion { get; init; } = true;
     public bool ContactShadows { get; init; } = true;
-    // Keep the depth pre-pass even when no configured screen-space effect requires it.
-    public bool DepthPrepass { get; init; } = true;
 
     public ClientSettings Validate(IClientLog log)
     {
         var defaults = new ClientSettings();
-        // ETERVALE_H700_RESOLUTION_V1: unica excecao abaixo de 800x600 e o painel H700.
-        var h700Native = System.Environment.GetEnvironmentVariable("ETERVALE_H700_LITE") == "1"
-            && WindowWidth == 640 && WindowHeight == 480;
         var valid = this with
         {
             ServerAddress = string.IsNullOrWhiteSpace(ServerAddress) ? defaults.ServerAddress : ServerAddress,
             Language = NormalizeLanguage(Language),
             Monitor = Monitor >= -1 ? Monitor : defaults.Monitor,
-            WindowWidth = h700Native || WindowWidth is >= 800 and <= 16384 ? WindowWidth : defaults.WindowWidth,
-            WindowHeight = h700Native || WindowHeight is >= 600 and <= 16384 ? WindowHeight : defaults.WindowHeight,
+            WindowWidth = WindowWidth is >= 800 and <= 16384 ? WindowWidth : defaults.WindowWidth,
+            WindowHeight = WindowHeight is >= 600 and <= 16384 ? WindowHeight : defaults.WindowHeight,
             WindowMode = Enum.IsDefined(WindowMode) ? WindowMode : defaults.WindowMode,
             RefreshRate = RefreshRate is >= 0 and <= 1000 ? RefreshRate : defaults.RefreshRate,
             MaxFps = IsValidFps(MaxFps) ? MaxFps : defaults.MaxFps,
             BackgroundMaxFps = IsValidFps(BackgroundMaxFps) ? BackgroundMaxFps : defaults.BackgroundMaxFps,
             UiScale = float.IsFinite(UiScale) && UiScale is >= 0.75f and <= 1.5f ? UiScale : defaults.UiScale,
-            MobileResolution = Enum.IsDefined(MobileResolution) ? MobileResolution : defaults.MobileResolution,
+            SceneScalePercent = SceneRenderScale.IsValid(SceneScalePercent) ? SceneScalePercent : defaults.SceneScalePercent,
+            MobileLeftX = ValidMobileOffset(MobileLeftX),
+            MobileLeftY = ValidMobileOffset(MobileLeftY),
+            MobileRightX = ValidMobileOffset(MobileRightX),
+            MobileRightY = ValidMobileOffset(MobileRightY),
+            MobileControlSize = ValidMobileSize(MobileControlSize),
+            MobileControlOpacity = ValidMobileOpacity(MobileControlOpacity),
+            MobilePositions = MobilePositions.Validated(),
             MultiSampleCount = MultiSampleCount is 0 or 2 or MostMultiSamples ? MultiSampleCount : defaults.MultiSampleCount,
             ShadowMapSize = ShadowMapSize is 1024 or 2048 or 4096 or 8192 ? ShadowMapSize : defaults.ShadowMapSize,
             LampShadowTileSize = LampShadowTileSize is 256 or 512 or 1024 ? LampShadowTileSize : defaults.LampShadowTileSize,
@@ -266,7 +278,7 @@ public sealed record ClientSettings
     // The options PristonRenderer reads (PresentationSettings.ApplyRendering).
     public bool HasSameRendering(ClientSettings other)
     {
-        return MobileResolution == other.MobileResolution
+        return SceneScalePercent == other.SceneScalePercent
             && ShadowMapSize == other.ShadowMapSize
             && LampShadowTileSize == other.LampShadowTileSize
             && ShadowUpdateRate == other.ShadowUpdateRate
@@ -287,7 +299,6 @@ public sealed record ClientSettings
             && ShadowFilter == other.ShadowFilter
             && AmbientOcclusion == other.AmbientOcclusion
             && ContactShadows == other.ContactShadows
-            && DepthPrepass == other.DepthPrepass
             && LampShadowCount == other.LampShadowCount
             && ImageBasedLighting == other.ImageBasedLighting
             && ScreenSpaceReflections == other.ScreenSpaceReflections

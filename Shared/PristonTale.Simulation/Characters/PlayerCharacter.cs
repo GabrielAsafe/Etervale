@@ -29,7 +29,6 @@ public sealed partial class PlayerCharacter
         Stamina = MaxStamina;
         Class.OnSpawn(this);
         Inventory.Changed += OnInventoryChanged;
-        HiddenBag.Changed += OnHiddenBagChanged;
     }
 
     public CharacterClass Class { get; }
@@ -372,12 +371,6 @@ public sealed partial class PlayerCharacter
             return false;
         }
 
-        // Hopy is exclusively cosmetic, including on auto-equip, direct Equip and saved equipment.
-        if (CostumeCatalog.IsExclusiveCosmeticKey(item.Definition.CatalogKey))
-        {
-            return false;
-        }
-
         if (!ItemEquipmentMetadata.Fits(item.Definition.Kind, item.Definition.EquipSlot, slot))
         {
             return false;
@@ -639,67 +632,6 @@ public sealed partial class PlayerCharacter
         return matured;
     }
 
-    // A separate wardrobe attachment: its bonuses add to combat equipment without replacing armour.
-    private CostumeCatalog _costumeCatalog = CostumeCatalog.Empty;
-    public Guid CostumeItemId { get; private set; }
-
-    // The active item must still be owned in a bag and allowed by the authoritative manifest.
-    internal ItemInstance ActiveCostumeItem => AllowedCostume(CostumeItemId, _costumeCatalog);
-
-    private void OnHiddenBagChanged()
-    {
-        if (CostumeItemId != Guid.Empty)
-            OnInventoryChanged();
-    }
-
-    private ItemInstance CostumeBagItem(Guid id) => Inventory.Items().Concat(HiddenBag.Items())
-        .FirstOrDefault(item => item.InstanceId == id);
-
-    private ItemInstance AllowedCostume(Guid id, CostumeCatalog catalog)
-    {
-        if (id == Guid.Empty) return null;
-        var item = CostumeBagItem(id);
-        return item is not null && item.Count == 1 &&
-            catalog.Allows(item.Definition.CatalogKey, ClassProfiles.Of(Class.Class).Female) ? item : null;
-    }
-
-    public void RestoreCostume(Guid itemId, CostumeCatalog catalog = null)
-    {
-        _costumeCatalog = catalog ?? CostumeCatalog.Empty;
-        CostumeItemId = AllowedCostume(itemId, _costumeCatalog) is not null ? itemId : Guid.Empty;
-        _derivedStale = true;
-    }
-
-    public Guid ActiveCostumeItemId(CostumeCatalog catalog = null) =>
-        ActiveCostumeItem is not null && (catalog is null || AllowedCostume(CostumeItemId, catalog) is not null)
-            ? CostumeItemId : Guid.Empty;
-
-    public string ActiveCostumeKey(CostumeCatalog catalog)
-    {
-        var id = ActiveCostumeItemId(catalog);
-        return id == Guid.Empty ? "" : CostumeBagItem(id)!.Definition.CatalogKey;
-    }
-
-    public bool TryWearCostume(Guid itemId, CostumeCatalog catalog)
-    {
-        if (itemId == Guid.Empty || itemId == CostumeItemId || catalog is null) return false;
-        var item = CostumeBagItem(itemId);
-        if (item is null || item.Count != 1
-            || !catalog.Allows(item.Definition.CatalogKey, ClassProfiles.Of(Class.Class).Female)) return false;
-        _costumeCatalog = catalog;
-        CostumeItemId = itemId;
-        TouchInventory();
-        return true;
-    }
-
-    public bool TryClearCostume()
-    {
-        if (CostumeItemId == Guid.Empty) return false;
-        CostumeItemId = Guid.Empty;
-        TouchInventory();
-        return true;
-    }
-
     public ItemInstance FindOwnedItem(Guid instanceId) => OwnedItems().FirstOrDefault(item => item.InstanceId == instanceId);
 
     public IEnumerable<ItemInstance> OwnedItems()
@@ -776,7 +708,6 @@ public sealed partial class PlayerCharacter
         clone.Quests = Quests.Clone();
         clone.RestoreStarterGifts(StarterGiftsReceived);
         clone.RestoreHelpPet(HelpPet, HelpPetHidden);
-        clone.RestoreCostume(ActiveCostumeItemId(), _costumeCatalog);
         clone.Premium.CopyFrom(Premium);
         clone.ItemUses.CopyFrom(ItemUses);
         clone.Recompute();
@@ -865,41 +796,6 @@ public sealed partial class PlayerCharacter
         EliteSkillPoints += eliteSkillPoints;
     }
 
-    // Game-master testing: open a class tier and grant only the skills the character can use at the
-    // resulting level. A target level never lowers a character's level, ranks, or proficiency.
-    public int UnlockTierForGameMaster(int tier, int targetLevel)
-    {
-        if (tier < Tier || tier > LastTier || targetLevel < Level || targetLevel > ExperienceTable.MaximumLevel)
-        {
-            throw new ArgumentOutOfRangeException(nameof(tier));
-        }
-
-        ApplyQuestProgress((short)tier, 0, 0, 0);
-        var targetExperience = ExperienceTable.ForLevel(targetLevel);
-        if (targetExperience > Experience)
-        {
-            AwardExperience(targetExperience - Experience);
-        }
-
-        var skills = Class.Skills;
-        var count = Math.Min(skills.Count, SkillLearning.OpenedBy(tier));
-        var learned = 0;
-        for (var index = 0; index < count; index++)
-        {
-            var skill = skills[index];
-            if (skill.Code == 0 || skill.RequiredLevel > Level || Skills.RankOf(skill.Code) != 0)
-            {
-                continue;
-            }
-
-            Skills.Restore(skill.Code, 1);
-            learned++;
-        }
-
-        Recompute();
-        return learned;
-    }
-
     // The free redistribution a rank-up offers: every learned rank returns to its pool (the first twelve window skills to
     // the skill points, the fourth and fifth tiers' to the elite points) and the proficiency is forgotten.
     public void ResetLearnedSkills()
@@ -962,14 +858,10 @@ public sealed partial class PlayerCharacter
 
         Belt.CopyFrom(candidate.Belt);
         QuestBox.CopyFrom(candidate.QuestBox);
-        HiddenBag.Changed -= OnHiddenBagChanged;
-        candidate.HiddenBag.Changed -= candidate.OnHiddenBagChanged;
         HiddenBag = candidate.HiddenBag;
-        HiddenBag.Changed += OnHiddenBagChanged;
         (_storedWeapon, _storedOffHand) = (candidate._storedWeapon, candidate._storedOffHand);
-        (BagPage, WeaponSet) = (candidate.BagPage, candidate.WeaponSet);
+        (BagPage, WeaponSet, CostumeShown) = (candidate.BagPage, candidate.WeaponSet, candidate.CostumeShown);
         Held = candidate.Held;
-        RestoreCostume(candidate.ActiveCostumeItemId(), candidate._costumeCatalog);
 
         RestoreInventoryHistory(candidate.InventoryRevision, candidate.InventoryOperations);
         RestoreServiceHistory(candidate.ServiceOperations);

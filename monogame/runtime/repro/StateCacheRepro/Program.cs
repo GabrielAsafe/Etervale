@@ -53,8 +53,8 @@ namespace StateCacheRepro
             // PreserveContents: MonoGame clears a DiscardContents target whenever it is bound (the banded test rebinds it).
             _target = new RenderTarget2D(GraphicsDevice, Size, Size, false, SurfaceFormat.Color, DepthFormat.Depth24Stencil8, 0, RenderTargetUsage.PreserveContents);
             _other = new RenderTarget2D(GraphicsDevice, Size, Size, false, SurfaceFormat.Color, DepthFormat.None);
-            _retirementOutput = new RenderTarget2D(GraphicsDevice, Size, Size, false, SurfaceFormat.Color,
-                DepthFormat.None, 0, RenderTargetUsage.PreserveContents);
+            _retirementOutput = new RenderTarget2D(GraphicsDevice, Size, Size, false,
+                SurfaceFormat.Color, DepthFormat.None, 0, RenderTargetUsage.PreserveContents);
             _samplerBatch = new SpriteBatch(GraphicsDevice);
             _samplerPixel = new Texture2D(GraphicsDevice, 1, 1);
             _samplerPixel.SetData(new[] { Color.White });
@@ -77,6 +77,7 @@ namespace StateCacheRepro
             {
                 CollisionTest();
                 ViewportTest();
+                BorderSamplerTest();
                 PixelConstantsTest();
             }
             else if (_frame <= _frames)
@@ -225,6 +226,64 @@ namespace StateCacheRepro
             _shaderRetirementPending = false;
         }
 
+        private void BorderSamplerTest()
+        {
+            var device = GraphicsDevice;
+            using var texture = new Texture2D(device, 1, 1);
+            texture.SetData(new[] { Color.Lime });
+            using var batch = new SpriteBatch(device);
+
+            var colours = new[]
+            {
+                Color.Transparent,
+                Color.Black,
+                Color.White,
+                new Color(64, 128, 192, 255)
+            };
+
+            foreach (var colour in colours)
+            {
+                using var sampler = new SamplerState
+                {
+                    Filter = TextureFilter.Point,
+                    AddressU = TextureAddressMode.Border,
+                    AddressV = TextureAddressMode.Border,
+                    BorderColor = colour
+                };
+
+                device.SetRenderTarget(_target);
+                device.Clear(Color.Magenta);
+
+                batch.Begin(SpriteSortMode.Immediate, BlendState.Opaque, sampler,
+                    DepthStencilState.None, RasterizerState.CullNone);
+                batch.Draw(texture, new Rectangle(0, 0, Size, Size),
+                    new Rectangle(-2, -2, 1, 1), Color.White);
+                batch.End();
+
+                device.SetRenderTarget(null);
+
+                var pixels = new Color[Size * Size];
+                _target!.GetData(pixels);
+                var actual = pixels[Size + 1];
+
+                bool custom = colour == colours[^1];
+                bool fallback = custom && actual == Color.Transparent;
+                bool passed = actual == colour || fallback;
+
+                Console.WriteLine(
+                    $"border sampler: requested {colour}, got {actual}, " +
+                    $"{(passed ? "PASS" : "FAIL")}" +
+                    $"{(fallback ? " (custom fallback)" : "")}");
+
+                if (!passed)
+                {
+                    Failures++;
+                }
+
+                device.SamplerStates[0] = SamplerState.PointClamp;
+            }
+        }
+
         private void UniformOverflowTest()
         {
             var device = GraphicsDevice;
@@ -265,22 +324,39 @@ namespace StateCacheRepro
             GraphicsDevice.DrawUserPrimitives(PrimitiveType.TriangleStrip, quad, 0, 2);
         }
 
-        // Retire a fresh sampler after recording a textured draw, without a read-back of that draw until the next
-        // frame. The sampler therefore has to survive the submission that Present is about to make.
         private void SamplerRetirementStep()
         {
             CheckSamplerPixel();
+
             var device = GraphicsDevice;
             device.SetRenderTarget(_other);
             device.Clear(Color.Black);
-            using (var sampler = new SamplerState { Filter = TextureFilter.Point,
-                AddressU = TextureAddressMode.Clamp, AddressV = TextureAddressMode.Clamp })
+
+            using (var sampler = new SamplerState
+            {
+                Filter = TextureFilter.Point,
+                AddressU = TextureAddressMode.Clamp,
+                AddressV = TextureAddressMode.Clamp
+            })
             {
                 _samplerBatch!.Begin(SpriteSortMode.Deferred, BlendState.Opaque, sampler);
-                _samplerBatch.Draw(_samplerPixel!, new Rectangle(0, 0, Size, Size), Color.Lime);
+                _samplerBatch.Draw(_samplerPixel!, new Rectangle(0, 0, Size / 2, Size), Color.Lime);
                 _samplerBatch.End();
-                device.SamplerStates[0] = SamplerState.LinearWrap;
+
+                // Dispose while this sampler is still bound.
             }
+
+            if (!ReferenceEquals(device.SamplerStates[0], SamplerState.LinearWrap))
+            {
+                Failures++;
+                Console.WriteLine("FAIL disposed sampler binding was not replaced");
+            }
+
+            // Draw again in the same frame using the replacement.
+            _samplerBatch!.Begin(SpriteSortMode.Deferred, BlendState.Opaque, device.SamplerStates[0]);
+            _samplerBatch.Draw(_samplerPixel!, new Rectangle(Size / 2, 0, Size / 2, Size), Color.Cyan);
+            _samplerBatch.End();
+
             device.SetRenderTarget(null);
             _samplerDrawn = true;
         }
@@ -289,13 +365,16 @@ namespace StateCacheRepro
         {
             if (!_samplerDrawn)
                 return;
+
             var pixels = new Color[Size * Size];
             _other!.GetData(pixels);
-            if (pixels[Size + 1] != Color.Lime)
+
+            if (pixels[Size + 1] != Color.Lime || pixels[Size + 3] != Color.Cyan)
             {
                 Failures++;
-                Console.WriteLine($"sampler retirement: expected {Color.Lime}, got {pixels[Size + 1]}");
+                Console.WriteLine($"FAIL sampler retirement: {pixels[Size + 1]}, {pixels[Size + 3]}");
             }
+
             _samplerDrawn = false;
         }
 

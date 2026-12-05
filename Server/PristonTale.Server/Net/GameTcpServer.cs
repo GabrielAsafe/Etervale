@@ -66,19 +66,9 @@ public sealed class GameTcpServer(
         _loginThrottle = new LoginThrottle(_limits.LoginFailuresPerAccount, _limits.LoginFailuresPerIp, _limits.LoginFailureWindowMs);
         control.Attach(() => _clients.Count, _loginThrottle);
         var services = new SessionServices(auth, characters, sessionsApp, sessions, world, worldData, localizedWorldData, logger, _limits, _loginThrottle, npc, itemUse,
-            restart, wingGates, quests, personalShops, parties, trades, contacts, chat, clans, castle, bellatraClans, control)
-        {
-            AllowRemoteRegistration = configuration.GetValue("Accounts:AllowRemoteRegistration", false)
-        };
+            restart, wingGates, quests, personalShops, parties, trades, contacts, chat, clans, castle, bellatraClans, control);
         using var certificate = ServerCertificate.Load(configuration, logger);
         var certificateContext = SslStreamCertificateContext.Create(certificate, additionalCertificates: null);
-        var bindAddress = configuration["Network:BindAddress"] is { Length: > 0 } configuredBindAddress
-            ? IPAddress.Parse(configuredBindAddress)
-            : IPAddress.IPv6Any;
-
-        using var listener = new Socket(bindAddress.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-        if (bindAddress.AddressFamily == AddressFamily.InterNetworkV6)
-            listener.DualMode = bindAddress.Equals(IPAddress.IPv6Any);
         var port = configuration.GetValue("Network:Port", HostingExtensions.DefaultGamePort);
         if (port is < 0 or > 65535)
         {
@@ -87,10 +77,10 @@ public sealed class GameTcpServer(
             throw error;
         }
 
+        Socket socketListener;
         try
         {
-            listener.Bind(new IPEndPoint(bindAddress, port));
-            listener.Listen(512);
+            socketListener = BindListener(configuration["Network:BindAddress"], port);
         }
         catch (Exception ex)
         {
@@ -98,9 +88,10 @@ public sealed class GameTcpServer(
             throw;
         }
 
+        using var listener = socketListener;
         port = ((IPEndPoint)listener.LocalEndPoint!).Port;
         _boundPort.TrySetResult(port);
-        logger.LogInformation("Etervale TLS listening on {Address}:{Port}", bindAddress, port);
+        logger.LogInformation("Etervale TLS listening on port {Port}", port);
         var housekeeping = HousekeepingAsync(stoppingToken);
         try
         {
@@ -140,6 +131,38 @@ public sealed class GameTcpServer(
 
             await Task.WhenAll(_connections.Keys);
             await housekeeping;
+        }
+    }
+
+    internal static Socket BindListener(string? configuredAddress, int port)
+    {
+        var address = IPAddress.IPv6Any;
+        if (configuredAddress is not null)
+        {
+            if (!IPAddress.TryParse(configuredAddress, out var parsed))
+            {
+                throw new InvalidOperationException("Network:BindAddress must be an IPv4 or IPv6 address.");
+            }
+
+            address = parsed;
+        }
+
+        var listener = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+        try
+        {
+            if (address.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                listener.DualMode = address.Equals(IPAddress.IPv6Any);
+            }
+
+            listener.Bind(new IPEndPoint(address, port));
+            listener.Listen(512);
+            return listener;
+        }
+        catch
+        {
+            listener.Dispose();
+            throw;
         }
     }
 
