@@ -120,6 +120,11 @@ def validate_badging(badging, configuration="Debug"):
     print(f"PASS APK identity: {packages[0]}; minimum SDK {NATIVE_API}", flush=True)
 
 
+def build_profile(configuration, local_server):
+    require(not local_server or configuration == "Release", "--local-server is only valid with --configuration Release")
+    return "Release-LocalServer" if local_server else configuration
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk", type=Path, required=True)
@@ -127,8 +132,12 @@ def main():
     parser.add_argument("--jdk", type=Path, required=True)
     parser.add_argument("--build-tools", default="36.0.0")
     parser.add_argument("--configuration", choices=("Debug", "Release"), default="Debug",
-                        help="Release uses full trimming; both are development-signed integration APKs")
+                        help="Release uses full trimming by default; APKs are development-signed")
+    parser.add_argument("--local-server", action="store_true",
+                        help="Experimental Release with the complete local server (no managed trimming or Mono AOT)")
     args = parser.parse_args()
+    profile = build_profile(args.configuration, args.local_server)
+    local_server = args.configuration == "Debug" or args.local_server
     sdk, ndk, jdk = (p.resolve(strict=True) for p in (args.sdk, args.ndk, args.jdk))
     require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args.build_tools), "Specify an installed stable build-tools version")
     tools = sdk / "build-tools" / args.build_tools
@@ -161,7 +170,8 @@ def main():
         print(f"PASS current Content.mgcb: {len(content)} XNBs", flush=True)
         run("dotnet", "build", PROJECT, "-c", args.configuration, "-m:1", "-warnaserror", "--artifacts-path", work / "artifacts",
             f"-p:AndroidSdkDirectory={sdk}", f"-p:AndroidNdkDirectory={ndk}", f"-p:JavaSdkDirectory={jdk}",
-            f"-p:AndroidSdkBuildToolsVersion={args.build_tools}", f"-p:EtervaleContentRoot={stage}", cwd=ROOT)
+            f"-p:AndroidSdkBuildToolsVersion={args.build_tools}", f"-p:EtervaleContentRoot={stage}",
+            f"-p:EtervaleLocalServer={'true' if local_server else 'false'}", cwd=ROOT)
         apk = find_one(work / "artifacts/bin", f"{APP_ID}-Signed.apk")
         run(zipalign, "-c", "-P", "16", "4", apk)
         run(java, "-jar", signer, "verify", "--verbose", apk)
@@ -171,15 +181,15 @@ def main():
         libraries = inspect_apk(apk, content, extracted_runtime)
         verify_runtime(extracted_runtime, readelfs[0])
         # The SDK can strip native binaries, so record both input and packaged digests rather than assuming byte identity.
-        record = {"configuration": args.configuration, "package": APP_ID, "min_api": NATIVE_API, "build_tools": args.build_tools,
+        record = {"configuration": args.configuration, "profile": profile, "local_server": local_server, "package": APP_ID, "min_api": NATIVE_API, "build_tools": args.build_tools,
                   "native_input": native_record, "content": content, "libraries": libraries, "apk_sha256": digest(apk)}
         manifest = work / "apk-build.json"
         manifest.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-        destination = build / "apk" / f"{APP_ID}-{args.configuration}.apk"
+        destination = build / "apk" / f"{APP_ID}-{profile}.apk"
         publish(apk, destination)
-        record_name = "apk-build.json" if args.configuration == "Debug" else "apk-build-Release.json"
+        record_name = "apk-build.json" if profile == "Debug" else f"apk-build-{profile}.json"
         publish(manifest, build / record_name)
-        print(f"PASS Android {args.configuration} APK: {destination}; {len(content)} XNBs; "
+        print(f"PASS Android {profile} APK: {destination}; {len(content)} XNBs; "
               f"{len(libraries)} aligned native libraries", flush=True)
 
 

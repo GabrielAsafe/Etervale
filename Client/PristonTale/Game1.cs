@@ -29,6 +29,7 @@ public class Game1 : Game
     private readonly PresentationSettings _presentation;
     private readonly ClientSettingsStore _settingsStore;
     private readonly string _assetRoot;
+    private readonly string _serverAddressOverride;
     private PresentationController _presentationController;
     private Task _shutdown;
     private readonly CancellationToken _shutdownRequested;
@@ -36,11 +37,12 @@ public class Game1 : Game
     private readonly string _mobileSkillsPath;
 
     public Game1(string settingsPath = null, string assetRoot = null, bool surfaceOwnedDisplay = false, CancellationToken shutdownRequested = default,
-        IClientPlatformInput platformInput = null)
+        IClientPlatformInput platformInput = null, string serverAddressOverride = null)
     {
         _platformInput = platformInput;
         _shutdownRequested = shutdownRequested;
         _assetRoot = assetRoot;
+        _serverAddressOverride = serverAddressOverride;
         var path = Path.GetFullPath(settingsPath ?? ClientSettingsStore.DefaultPath);
         _settingsStore = new ClientSettingsStore(path, ConsoleClientLog.Instance);
         _mobileSkillsPath = Path.Combine(Path.GetDirectoryName(path)!, "mobile-skill-shortcuts.json");
@@ -71,7 +73,7 @@ public class Game1 : Game
     protected override void LoadContent()
     {
         _presentationController = new PresentationController(_presentation, _settingsStore, _graphics, Window);
-        _client = new GameClient(GraphicsDevice, Content, _assetRoot ?? ResolveAssetRoot(), ResolveServerAddress(_presentation.Requested.ServerAddress),
+        _client = new GameClient(GraphicsDevice, Content, _assetRoot ?? ResolveAssetRoot(), ResolveServerAddress(_serverAddressOverride ?? _presentation.Requested.ServerAddress),
             _presentation, _platformInput,
             _platformInput is null ? null : new MobileSkillShortcutStore(_mobileSkillsPath, ConsoleClientLog.Instance));
         _client.LoadContent();

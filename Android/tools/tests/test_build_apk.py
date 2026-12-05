@@ -7,7 +7,7 @@ import unittest
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from build_apk import content_names, inspect_apk, inventory_content, validate_badging
+from build_apk import build_profile, content_names, inspect_apk, inventory_content, validate_badging
 
 
 def elf(machine=183, alignment=16384):
@@ -39,6 +39,13 @@ def package(path, native, *, aligned=True, abi="arm64-v8a", compress=False, extr
 
 
 class PackagingTests(unittest.TestCase):
+    def test_release_local_server_has_separate_output_profile(self):
+        self.assertEqual(build_profile("Debug", False), "Debug")
+        self.assertEqual(build_profile("Release", False), "Release")
+        self.assertEqual(build_profile("Release", True), "Release-LocalServer")
+        with self.assertRaisesRegex(ValueError, "only valid with --configuration Release"):
+            build_profile("Debug", True)
+
     def test_badging(self):
         package = "package: name='com.etervale.game' versionCode='74' versionName='1.1-integration'\n"
         for field in ("sdkVersion", "minSdkVersion"):

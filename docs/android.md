@@ -99,11 +99,38 @@ names and the required interop exports; those checks do not verify APK ZIP align
 `EtervaleAndroidGame` targets `net10.0-android36.0`, ARM64 and API 26 or later. It compiles the official `Game1`
 and display sources and references Gameplay; it does not reference the desktop executable or start a separate SDL loop.
 The project is outside the desktop solution. Its host opens the SDL activity, checks readiness, and starts the game on
-one managed thread with explicit settings and asset paths. The host sets `PresentationSettings.SurfaceOwnedDisplay`:
+one process-lifetime managed graphics worker with explicit settings and asset paths. Each session disposes its game
+before the Java reservation is released; the worker is reused so MonoGame's static graphics thread identity remains valid.
+The launcher handles the same display configuration changes as the SDL activity and does not start a session after its
+activity has been destroyed. The host sets `PresentationSettings.SurfaceOwnedDisplay`:
 SDL supplies the initial window extent, and the shared presentation controller does not apply or save desktop window
 geometry on Android. VSync uses the current back-buffer extent; the HUD omits the four desktop display rows.
-Surface replacement, backgrounding, repeated sessions and shutdown require device verification. The host is not a full
-launcher or local server host.
+Surface replacement, backgrounding, repeated sessions and shutdown require device verification.
+
+The launcher restores the original Etervale Portuguese home screen, offline, local multiplayer, online and account
+management choices. Online and LAN clients remember their respective addresses in private storage and accept a
+complete TLS-pinned connection URI. LAN joins require the host's certificate pin. The selected endpoint is passed
+explicitly to the shared client for that session; it does not overwrite the common presentation settings.
+The existing-account path uses the normal game login screen. Remote account creation uses the fork's historical
+registration request and requires a remote server that implements it; the upstream server still requires provisioned accounts.
+
+Debug builds and the experimental local-server Release profile host the shared server with SQLite in the app's private
+`files/local-server` directory. They require an already provisioned `pristontale.db` with a populated catalog and the
+external game assets. A private world binds only to `127.0.0.1`;
+explicit LAN sharing binds to IPv4 any and displays TLS-pinned connection addresses. The server stops after the game
+worker completes and the SDL reservation is released. Account creation, import and export use the historical schema-40
+`priston.universal/2` format on trusted local worlds while no game is running. Transfers retain the existing checks
+for pending saves, character names, item identities, catalog version and destination-account conflicts. The original
+format transfers characters and warehouses, not the complete world or clan data. Keep a database backup before testing.
+The ordinary Release retains the same home screen and remote connection features but disables the local host and local
+account management. The experimental `--configuration Release --local-server` profile enables the same complete server
+and account management as Debug, using the existing persistence and migration libraries. Managed trimming and Mono AOT
+are disabled for this profile because the original server and its dependencies require reflection. The application-wide
+reflection-based JSON switch is enabled; the client's generated contracts and registered XNB readers remain unchanged.
+This profile requires physical validation before acceptance.
+The desktop regression suite checks account transfer across two migrated temporary SQLite worlds, including password
+validation, character and warehouse preservation, collision refusal and pending saves. Physical offline/LAN/online
+and account management validation is still required.
 
 The package tool requires the ordinary runtime and Java hashes from the native build record. It builds the official
 MGCB plugin, compiles `Content.mgcb` into a fresh directory, checks the complete output set and packages those XNBs.
@@ -113,14 +140,16 @@ for SpriteFont's closed generic readers. The reflection fallback is disabled
 files directory (`assets/`); the tool does not copy, install or overwrite game data. Client translation file routing
 and the in-world mobile controls require managed platform integration.
 
-Both APK configurations use the application ID `com.etervale.game`. The build verifies the APK signature, package identity,
+All APK profiles use the application ID `com.etervale.game`. The build verifies the APK signature, package identity,
 minimum API, XNB hashes, duplicate entries and all native libraries: ARM64 ELF load alignment and uncompressed ZIP
 data offsets aligned to 16 KiB. It also checks native runtime exports and rejects separately packaged SDL2/FAudio.
-The package tool defaults to Debug; pass `--configuration Release` for full trimming. Release treats individual linker
-warnings as errors and disables reflection-based JSON serialization. SharpGLTF.Core is built from the vendored
+The package tool defaults to Debug; pass `--configuration Release` for full trimming, or add `--local-server` to
+build the experimental hosted Release profile without managed trimming or Mono AOT. The ordinary Release retains full
+trimming, strict individual linker warnings and disabled reflection-based JSON serialization. Both profiles treat build
+warnings as errors. SharpGLTF.Core is built from the vendored
 source (see [rendering.md](rendering.md)). Release packaging rejects a debuggable manifest. The APK and its hash
-inventory are published only after validation. Debug and Release outputs and records are separate. Both use the SDK's
-local development signing key, not a distribution certificate; neither is installed by the tool.
+inventory are published only after validation. Debug, Release and Release-LocalServer outputs and records are separate.
+All use the SDK's local development signing key, not a distribution certificate; the tool installs none of them.
 
 ## Verification
 
