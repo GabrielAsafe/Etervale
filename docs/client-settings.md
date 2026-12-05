@@ -95,12 +95,13 @@ set 100%, 60 FPS and the physical sky. Other preset fields come from `WithQualit
 until the user selects a preset. The desktop preset path is unchanged. Individual fields remain editable.
 `mobileLeftX`, `mobileLeftY`, `mobileRightX`, `mobileRightY` (finite floats, default 0, clamped to -1..1) move the
 control groups relative to the short side of the viewport, further clamped to each group's screen area.
-`performanceTelemetry` (bool, default false) enables numeric Android frame samples; the Perf shortcut toggles it.
+`performanceTelemetry` (bool, default false) enables numeric Android frame samples; More > Menu > Metrics toggles it and displays FPS/frame timing on mobile.
 
 `mobileControlSize` (80, 90 or 100; default 100) scales controls within their slots. `mobileControlOpacity`
 (40, 55, 70, 85 or 100; default 100) scales their drawing opacity. `mobilePositions` stores named per-control
 normalized offsets, default zero. Each component is clamped to -1..1 and invalid values become zero.
-`mobileLeftHanded` (default false) reflects the control layout horizontally.
+`mobilePositions.minimap` stores the map offset from its default position, normalized separately by viewport width and height;
+the map and its title stay inside the viewport. `mobileLeftHanded` (default false) reflects the sticks and direct shortcuts horizontally, not the independently placed map.
 
 The mobile skill shortcut profiles live beside `client-settings.json` in `mobile-skill-shortcuts.json`. The object
 maps `class:characterName` to an array of `{index, skillId, side}` entries, with index 0..7 and side Left or Right.

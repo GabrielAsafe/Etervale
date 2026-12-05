@@ -9,7 +9,8 @@ client, not a second renderer or a separate set of gameplay rules.
 - Python 3.10+ and Android SDK platform-tools (`adb`), with USB debugging authorized. The scripts use the Python
   standard library. Pass `--adb PATH` if needed, and `--serial SERIAL` when more than one device is attached.
 - An installed Etervale build that emits the versioned `ETERVALE_PERF` samples, with its normal assets and server.
-  Start the game yourself, enter the world, and tap **Perf** (the label becomes **Perf on**). Tap it again to stop
+  Start the game yourself, enter the world, and open **More > Menu > Metrics** (the label becomes **Metrics: on**).
+  The screen shows FPS/frame timing. Tap it again to stop
   publication; the preference is saved with the client settings. It is off by default. Release and Debug both
   support this opt-in stream. For the older Android 1.1 installation, enable its diagnostics overlay and use
   `--legacy`; only allowlisted fields are kept and newer fields remain unavailable. This needs no reinstall.

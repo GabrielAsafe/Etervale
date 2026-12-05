@@ -48,6 +48,9 @@ internal sealed class MobileShortcutBar
 
     internal static MobileShortcutAction Action(int index) => (MobileShortcutAction)(1 << index);
 
+    // Keep saved position indices stable. System's direct slot opens the context menu.
+    internal static bool IsDirect(int index) => index is 0 or 1 or 2 or 9 or 13 or 14 or 15 or 16 or 17 or 19;
+
     // Both button rendering and hit testing use the same drawable-pixel rectangles.
     internal static Rectangle Bounds(int width, int height, int index)
     {
@@ -104,7 +107,7 @@ internal sealed class MobileShortcutBar
 
         for (var i = 0; i < Count; i++)
         {
-            if (!layout.ShortcutBounds(width, height, i).Contains((int)point.X, (int)point.Y))
+            if (!IsDirect(i) || !layout.ShortcutBounds(width, height, i).Contains((int)point.X, (int)point.Y))
             {
                 continue;
             }

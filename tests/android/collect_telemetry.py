@@ -230,7 +230,7 @@ def evaluate(rows, process_stable, logcat_ok):
     if not logcat_ok:
         return "FAIL", "filtered logcat stopped early"
     if len(rows) < 2:
-        return "SKIP", "not enough fresh performance samples; enable Perf and enter the world"
+        return "SKIP", "not enough fresh performance samples; enable Metrics (More > Menu) and enter the world"
     return "PASS", "process remained present and the versioned performance stream was observed"
 
 

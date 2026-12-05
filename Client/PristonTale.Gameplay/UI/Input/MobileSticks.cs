@@ -29,6 +29,7 @@ public sealed class MobileSticks
     public MobileControlLayout Layout => _editor.Layout;
     public bool Editing => _editor.Editing;
     public bool EditingIndividual => _editor.Individual;
+    internal bool MinimapVisible { set => _editor.MinimapVisible = value; }
 
     public void Configure(MobileControlLayout layout) => _editor.Configure(layout);
     public bool TryTakeLayout(out MobileControlLayout layout) => _editor.TryTakeLayout(out layout);

@@ -14,7 +14,7 @@ public sealed partial class GameplayHud
     private string _mobileProfile;
 
     private bool MobileCompactShown => _context.PlatformInput is not null && MobileSticksAllowed
-        && !_context.Presentation.AwaitingConfirmation && !_chat.Window.Open && !_helpWindow.IsOpen;
+        && !_context.Presentation.AwaitingConfirmation && !_chat.Window.Focused && !_helpWindow.IsOpen;
 
     private bool MobileSkillPanelAllowed => _context.PlatformInput is not null && _skillSlide.FullyOpen && _skillMaster == 0
         && !PlayerDead && !HoldsPlayer && !ModalOpen && !_settingsOpen && !_systemMenu && !KeyboardCaptured

@@ -427,10 +427,12 @@ and text. Login fields explicitly request the native keyboard when tapped; a des
 
 ## HUD and windows
 
-- Layout: the HUD is authored in 800x600 logical units. `HudLayout.Create` picks the largest integer scale that fits;
+- Layout: the HUD is authored in 800x600 logical units. On desktop `HudLayout.Create` picks the largest integer scale that fits;
+  the mobile gameplay host uses a fractional fit and centered panels with a large Back control;
   bottom-anchored elements move down by `BottomOffset`, right-anchored ones right by `RightOffset`. Convert the mouse
-  with `HudLayout.ToLogical`.
-- `HudPainter` draws original sprites at the integer scale with point sampling and queues text into a linear-filtered
+  with `HudLayout.ToLogical`. The mobile minimap uses a persisted independent offset, with shared drawing and touch bounds.
+  Mobile diagnostics are horizontally centered within inset viewport bounds.
+- `HudPainter` draws original sprites at the layout scale with point sampling and queues text into a linear-filtered
   pass; call `Flush` before drawing a layer that must cover earlier text.
 - Draw order (`GameplayHud.Draw`): drop names, name plates, speech bubbles, minimap, target frame, chat window (shrunk while a side window is
   open), status / skills / inventory windows (they share one screen area; opening one closes the others, `OpenOnly`),
@@ -439,6 +441,7 @@ and text. Login fields explicitly request the native keyboard when tapped; a des
 - Server results reach the HUD as counters: controllers increment `Completions` and set `Message` and `LastOk`;
   `ForwardMessages` shows each new refusal once as a notice and each confirmation as a chat server line; skill notices
   go to the chat, quest hints to its assistant tab ([chat-and-gm.md](chat-and-gm.md#client-chat-window)).
+  A refused mobile inventory reply logs its action, expected and reply revisions, slot and destination without account or item identifiers.
 - Inventory (`HudInventoryController`), carried as in the original: a left click picks an item up (an equipped one is
   taken off first; nothing is picked up while the player swings or casts) and it follows the cursor, centred; the next
   click sets it down where `HudInventoryPlacement` says: on the bag as `HudGridPlacement` (the original's 22-pixel item

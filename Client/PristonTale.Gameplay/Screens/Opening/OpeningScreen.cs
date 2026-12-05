@@ -26,6 +26,14 @@ public sealed class OpeningScreen : GameScreen
 
     public override void Enter()
     {
+        if (Context.PlatformInput is not null)
+        {
+            _audio = LoginAudio.Opening(Context.Audio);
+            _loginController = new OpeningLoginController(Context, _audio);
+            _loginRevealed = true;
+            _status = ClientText.Get("Status.Loading");
+            return;
+        }
         _cinematic = new OpeningCinematic(
             Context.GraphicsDevice,
             Context.Content,
@@ -46,7 +54,7 @@ public sealed class OpeningScreen : GameScreen
         var dt = (float)gameTime.ElapsedGameTime.TotalSeconds;
         _audio.Update(dt);
 
-        _cinematic.Update(gameTime);
+        _cinematic?.Update(gameTime);
 
         var keyboard = Keyboard.GetState();
         if (Context.Presentation.AwaitingConfirmation)
@@ -59,7 +67,7 @@ public sealed class OpeningScreen : GameScreen
         {
             var platformInput = Context.PlatformInput;
             var tapped = platformInput is not null && Context.IsWindowActive && Mouse.GetState().LeftButton == ButtonState.Pressed;
-            if (AnyKeyPressed(keyboard, _lastKeyboard) || _cinematic.IsOver || tapped)
+            if (AnyKeyPressed(keyboard, _lastKeyboard) || _cinematic?.IsOver == true || tapped)
             {
                 _loginRevealed = true;
                 if (platformInput is not null)
@@ -87,7 +95,14 @@ public sealed class OpeningScreen : GameScreen
 
     public override void Draw()
     {
-        _cinematic.Draw();
+        if (_cinematic is null)
+        {
+            Context.GraphicsDevice.Clear(new Color(16, 36, 70));
+        }
+        else
+        {
+            _cinematic.Draw();
+        }
 
         var viewport = Context.GraphicsDevice.Viewport;
         if (!_loginRevealed)

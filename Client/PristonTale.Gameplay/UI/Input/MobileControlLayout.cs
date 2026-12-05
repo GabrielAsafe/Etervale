@@ -1,5 +1,6 @@
 using Microsoft.Xna.Framework;
 using PristonTale.Engine3D.Rendering;
+using PristonTale.Gameplay.UI.Widgets;
 
 namespace PristonTale.Gameplay.UI.Input;
 
@@ -24,6 +25,26 @@ public readonly record struct MobileControlLayout(float LeftX, float LeftY, floa
 
     public Rectangle StickBounds(int width, int height, bool camera) => ControlBounds(width, height, camera ? CameraIndex : MovementIndex);
     public Rectangle ShortcutBounds(int width, int height, int index) => ControlBounds(width, height, index);
+
+    internal Rectangle MinimapHitBounds(int width, int height)
+    {
+        var layout = HudLayout.Create(width, height, mobile: true);
+        return layout.ToPhysical(HudMinimap.Footprint(HudMinimap.Box(layout, Positions.Minimap)));
+    }
+
+    internal MobileControlLayout DragMinimap(int width, int height, Vector2 delta)
+    {
+        var layout = HudLayout.Create(width, height, mobile: true);
+        var origin = HudMinimap.Box(layout);
+        var current = HudMinimap.Box(layout, Positions.Minimap);
+        var offset = new MobileControlOffset((current.X - origin.X + delta.X / layout.PixelScale) / layout.Width,
+            (current.Y - origin.Y + delta.Y / layout.PixelScale) / layout.Height).Validated();
+        var placed = HudMinimap.Box(layout, offset);
+        var clamped = new MobileControlOffset((placed.X - origin.X) / (float)layout.Width, (placed.Y - origin.Y) / (float)layout.Height);
+        return this with { Positions = Positions with { Minimap = clamped } };
+    }
+
+    private static bool Active(int index) => index >= MovementIndex || MobileShortcutBar.IsDirect(index);
 
     private static bool Right(int index) => index == CameraIndex || index < MovementIndex && !MobileShortcutBar.IsLeft(index);
 
@@ -74,7 +95,7 @@ public readonly record struct MobileControlLayout(float LeftX, float LeftY, floa
         var candidate = Candidate(width, height, index);
         for (var other = 0; other < MobileControlPositions.Count; other++)
         {
-            if (other != index && (candidate.Intersects(BaseBounds(width, height, other)) || candidate.Intersects(Candidate(width, height, other))))
+            if (other != index && Active(other) && (candidate.Intersects(BaseBounds(width, height, other)) || candidate.Intersects(Candidate(width, height, other))))
             {
                 return baseline;
             }
@@ -86,7 +107,7 @@ public readonly record struct MobileControlLayout(float LeftX, float LeftY, floa
     {
         for (var index = 0; index < MobileControlPositions.Count; index++)
         {
-            if (ControlBounds(width, height, index).Contains(point.X, point.Y))
+            if (Active(index) && ControlBounds(width, height, index).Contains(point.X, point.Y))
             {
                 return index;
             }
@@ -116,7 +137,7 @@ public readonly record struct MobileControlLayout(float LeftX, float LeftY, floa
         var result = MobileSticks.Bounds(width, height, right);
         for (var index = 0; index < MobileShortcutBar.Count; index++)
         {
-            if (MobileShortcutBar.IsLeft(index) != right)
+            if (MobileShortcutBar.IsDirect(index) && MobileShortcutBar.IsLeft(index) != right)
             {
                 result = Rectangle.Union(result, MobileShortcutBar.Bounds(width, height, index));
             }

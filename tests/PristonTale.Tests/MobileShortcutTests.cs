@@ -7,6 +7,7 @@ internal static class MobileShortcutTests
 {
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("mobile context actions have no hidden touch targets", ContextMenu);
         yield return ("mobile HUD shortcuts stay inside the viewport and away from the sticks", Layout);
         yield return ("mobile HUD shortcuts claim one contact and emit one press", Ownership);
         yield return ("mobile HUD shortcuts coexist with independent movement", Concurrent);
@@ -43,6 +44,30 @@ internal static class MobileShortcutTests
         return Task.CompletedTask;
     }
 
+    private static Task ContextMenu()
+    {
+        var sticks = Enabled();
+        for (var index = 0; index < MobileShortcutBar.Count; index++)
+        {
+            var point = MobileShortcutBar.Bounds(1000, 1000, index).Center;
+            var down = At(TouchPhase.Down, 1, index, point);
+            var direct = MobileShortcutBar.IsDirect(index);
+            Assert.True(sticks.Consume(down, 1000, 1000) == direct, "hidden shortcut captured a touch");
+            Assert.True(sticks.TakeShortcuts() == (direct ? MobileShortcutBar.Action(index) : MobileShortcutAction.None), "shortcut visibility mismatch");
+            sticks.Consume(down with { Phase = TouchPhase.Up }, 1000, 1000);
+        }
+        var wanted = MobileShortcutAction.Run | MobileShortcutAction.Edit | MobileShortcutAction.Graphics | MobileShortcutAction.Map
+            | MobileShortcutAction.Inventory | MobileShortcutAction.Skills | MobileShortcutAction.Status | MobileShortcutAction.Quest
+            | MobileShortcutAction.Party | MobileShortcutAction.System | MobileShortcutAction.Item;
+        var actual = MobileShortcutAction.None;
+        for (var index = 0; index < MobileMenuLayout.Count; index++)
+        {
+            actual |= MobileMenuLayout.Action(index);
+        }
+        Assert.True(actual == wanted, "context menu lost a command");
+        return Task.CompletedTask;
+    }
+
     private static Task Ownership()
     {
         var sticks = Enabled();
@@ -50,10 +75,10 @@ internal static class MobileShortcutTests
         Assert.True(sticks.Consume(down, 1000, 1000), "shortcut leaked to pointer");
         Assert.True(sticks.TakeShortcuts() == MobileShortcutAction.Potion1, "missing potion");
         Assert.True(sticks.Consume(down, 1000, 1000) && sticks.TakeShortcuts() == MobileShortcutAction.None, "repeated Down");
-        var move = At(TouchPhase.Move, 1, 2, MobileShortcutBar.Bounds(1000, 1000, 4).Center);
+        var move = At(TouchPhase.Move, 1, 2, MobileShortcutBar.Bounds(1000, 1000, 14).Center);
         Assert.True(sticks.Consume(move, 1000, 1000) && sticks.TakeShortcuts() == MobileShortcutAction.None, "drag changed action");
         Assert.True(sticks.Consume(move with { Phase = TouchPhase.Up }, 1000, 1000), "release leaked to pointer");
-        Assert.True(sticks.Consume(move with { Phase = TouchPhase.Down }, 1000, 1000) && sticks.TakeShortcuts() == MobileShortcutAction.Inventory, "fresh contact not routed");
+        Assert.True(sticks.Consume(move with { Phase = TouchPhase.Down }, 1000, 1000) && sticks.TakeShortcuts() == MobileShortcutAction.Attack, "fresh contact not routed");
         return Task.CompletedTask;
     }
 
@@ -73,7 +98,7 @@ internal static class MobileShortcutTests
     private static Task Reset()
     {
         var sticks = Enabled();
-        var down = At(TouchPhase.Down, 1, 2, MobileShortcutBar.Bounds(1000, 1000, 4).Center);
+        var down = At(TouchPhase.Down, 1, 2, MobileShortcutBar.Bounds(1000, 1000, 14).Center);
         sticks.Consume(down, 1000, 1000);
         sticks.SetEnabled(false);
         Assert.True(sticks.TakeShortcuts() == MobileShortcutAction.None && !sticks.Consume(down, 1000, 1000), "disabled shortcut fired");

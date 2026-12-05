@@ -10,6 +10,8 @@ internal sealed class MobileControlEditor
     private bool _dragging;
     private bool _dragRight;
     private int _dragIndex = -1;
+    private bool _dragMinimap;
+    public bool MinimapVisible { get; set; }
     public bool Individual { get; private set; }
     private long _editDevice;
     private long _editFinger;
@@ -65,7 +67,8 @@ internal sealed class MobileControlEditor
         }
         if (_dragging && _editDevice == contact.Device && _editFinger == contact.Finger)
         {
-            Layout = _dragIndex >= 0 ? _dragStartLayout.DragControl(width, height, _dragIndex, point - _dragStart)
+            Layout = _dragMinimap ? _dragStartLayout.DragMinimap(width, height, point - _dragStart)
+                : _dragIndex >= 0 ? _dragStartLayout.DragControl(width, height, _dragIndex, point - _dragStart)
                 : _dragStartLayout.Drag(width, height, _dragRight, GroupDelta(point - _dragStart));
             if (contact.Phase == TouchPhase.Up)
             {
@@ -110,8 +113,10 @@ internal sealed class MobileControlEditor
             return true;
         }
         // Drag either half as a group; an editing contact never reaches the world pointer.
-        _dragIndex = Individual ? Layout.Hit(width, height, new Point((int)point.X, (int)point.Y)) : -1;
-        if (Individual && _dragIndex < 0)
+        var hit = new Point((int)point.X, (int)point.Y);
+        _dragMinimap = MinimapVisible && Layout.MinimapHitBounds(width, height).Contains(hit);
+        _dragIndex = Individual && !_dragMinimap ? Layout.Hit(width, height, hit) : -1;
+        if (Individual && !_dragMinimap && _dragIndex < 0)
         {
             return true;
         }
@@ -138,6 +143,7 @@ internal sealed class MobileControlEditor
         Editing = false;
         Individual = false;
         _dragIndex = -1;
+        _dragMinimap = false;
         _dragging = false;
         _editFinished = false;
         _layoutSaved = false;

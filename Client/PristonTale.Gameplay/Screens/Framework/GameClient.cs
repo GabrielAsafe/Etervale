@@ -152,15 +152,29 @@ public sealed class GameClient : IDisposable
 
     private void DrawDiagnostics()
     {
-        if (!DiagnosticsShown || Diagnostics.Length == 0)
+        if ((!DiagnosticsShown && !(_presentation.Requested.PerformanceTelemetry && _platformInput is IClientPerformanceSink)) || Diagnostics.Length == 0)
         {
             return;
         }
 
+        var position = new Vector2(8f, 8f);
+        var scale = 1f;
+        if (_platformInput is not null)
+        {
+            var viewport = _graphicsDevice.Viewport;
+            (position, scale) = MobileDiagnosticsPlacement(viewport.Width, viewport.Height, _font.MeasureString(Diagnostics));
+        }
         _spriteBatch.Begin();
-        _spriteBatch.DrawString(_font, Diagnostics, new Vector2(9f, 9f), Color.Black);
-        _spriteBatch.DrawString(_font, Diagnostics, new Vector2(8f, 8f), Color.White);
+        _spriteBatch.DrawString(_font, Diagnostics, position + Vector2.One, Color.Black, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+        _spriteBatch.DrawString(_font, Diagnostics, position, Color.White, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
         _spriteBatch.End();
+    }
+
+    internal static (Vector2 Position, float Scale) MobileDiagnosticsPlacement(int width, int height, Vector2 textSize)
+    {
+        var preferredScale = Math.Max(1f, Math.Min(width, height) / 600f);
+        var scale = Math.Min(preferredScale, Math.Min(width * 0.8f / Math.Max(1f, textSize.X), height * 0.7f / Math.Max(1f, textSize.Y)));
+        return (new Vector2((width - textSize.X * scale) / 2f, height * 0.15f), scale);
     }
 
     private void RequestScreen(GameScreen next) => _pendingScreen = next;

@@ -343,6 +343,11 @@ public sealed partial class GameplayHud : IDisposable
 
     public bool ClosePanel()
     {
+        if (_mobileMenu)
+        {
+            _mobileMenu = false;
+            return true;
+        }
         if (_countBox.IsOpen)
         {
             _countBox.Close();
@@ -355,7 +360,7 @@ public sealed partial class GameplayHud : IDisposable
         }
 
         // As in the original, Escape first closes an open chat window and nothing else.
-        if (_chat.Window.Open && !_settingsOpen)
+        if (_chat.Window.Open && !_settingsOpen && (!IsMobile || _chat.Window.Focused || !MobileWindowOpen))
         {
             _chat.Window.Close();
             return true;
@@ -368,7 +373,7 @@ public sealed partial class GameplayHud : IDisposable
         closed |= _personalShop.Close();
         CloseServices();
         closed |= _itemUse.Teleport.IsOpen || _itemUse.Confirming || _puzzle.Confirming || _crystalDismiss.Confirming || _wingGate.IsOpen || _wingGate.Confirming
-            || _helpWindow.IsOpen;
+            || _helpWindow.IsOpen || IsMobile && _inventory.Dragging != Guid.Empty;
         _helpWindow.Close();
         _clanWindow.Close();
         _castleWindow.Close();
@@ -502,6 +507,11 @@ public sealed partial class GameplayHud : IDisposable
             RestoreMobileSkillProfile();
         }
 
+        if (IsMobile && (!_context.IsWindowActive || PlayerDead || ModalOpen || HoldsPlayer || _context.Presentation.AwaitingConfirmation))
+        {
+            _mobileMenu = false;
+            _systemMenu = false;
+        }
         if (_context.Presentation.AwaitingConfirmation)
         {
             SyncMobileTextInput(false);
@@ -511,8 +521,8 @@ public sealed partial class GameplayHud : IDisposable
             return;
         }
 
-        _hoveredButton = MobileCompactShown ? null : ButtonAt(design);
-        _hoveredToggle = MobileCompactShown ? null : ToggleAt(design);
+        _hoveredButton = IsMobile ? null : ButtonAt(design);
+        _hoveredToggle = IsMobile ? null : ToggleAt(design);
         UpdateHelpPet(state, layout, pointer, design, mouse, _clock.Elapsed.TotalMilliseconds);
         UpdateHelp(state);
         var clicked = mouse.LeftButton == ButtonState.Pressed && _previousMouse.LeftButton == ButtonState.Released;
@@ -551,7 +561,7 @@ public sealed partial class GameplayHud : IDisposable
         }
         else
         {
-            _chat.Update(keyboard, _previousKeyboard, typedText, _clock.Elapsed.TotalMilliseconds, _chat.Window.Log.Tab);
+            _chat.Update(keyboard, _previousKeyboard, typedText, _clock.Elapsed.TotalMilliseconds, _chat.Window.Log.Tab, unfocusAfterSubmit: IsMobile);
         }
 
         var typing = boxTyping || _chat.KeyboardCaptured;
@@ -566,7 +576,8 @@ public sealed partial class GameplayHud : IDisposable
             }
         }
 
-        var workLocked = _services.Pending || _settingsOpen || ModalOpen;
+        var mobileClick = clicked && ClickMobileMenu(layout, pointer);
+        var workLocked = _services.Pending || _settingsOpen || ModalOpen || mobileClick;
         // A click that sets a warehouse item down in the bag is not also a pick-up there.
         var storedCarried = _warehouse.Dragging != Guid.Empty;
         var warehouseAction = _warehouse.Update(mouse, _previousMouse, pointer, _storedPlacement, workLocked, _inventory.Dragging != Guid.Empty);
@@ -589,7 +600,7 @@ public sealed partial class GameplayHud : IDisposable
         {
             ApplyWorkAction(actedBench, state, benchAction);
         }
-        else if (clicked)
+        else if (clicked && !mobileClick)
         {
             Click(state, layout, pointer, design, keyboard);
         }
@@ -611,10 +622,10 @@ public sealed partial class GameplayHud : IDisposable
         SyncMobileSkillPanel();
         _bindings.Update(typing ? default : keyboard, mouse, hoveredSkill, MobileSkillPanelAllowed);
         SyncMobileTextInput(clicked, pointer, layout);
-        PointerCaptured = clickTaken || Captures(layout, pointer, design) || _chat.Window.Contains(layout, pointer, SideWindowOpen) || _inventory.Dragging != Guid.Empty || _warehouse.Dragging != Guid.Empty;
+        PointerCaptured = clickTaken || mobileClick || Captures(layout, pointer, design) || ChatContains(layout, pointer) || _inventory.Dragging != Guid.Empty || _warehouse.Dragging != Guid.Empty;
         _inventory.PickupLocked = PlayerActing || storedCarried;
         _inventory.ActionStarts = PlayerActionStarts;
-        _inventory.Update(state, layout, _inventorySlide.FullyOpen && !_settingsOpen && !ModalOpen, keyboard, mouse);
+        _inventory.Update(state, layout, _inventorySlide.FullyOpen && !_settingsOpen && !ModalOpen && !mobileClick, keyboard, mouse);
         _previousKeyboard = keyboard;
         _previousMouse = mouse;
     }
@@ -646,10 +657,18 @@ public sealed partial class GameplayHud : IDisposable
     // master) or a modal: a click into the world neither walks nor acts, and a walk in progress stops.
     public bool HoldsPlayer => ModalOpen || ServiceWindowOpen(blockingOnly: false) || _skillMaster != 0 || _personalShop.Selling;
 
-    internal bool MobileSticksAllowed => !HoldsPlayer && !SideWindowOpen && !_systemMenu && !_settingsOpen
+    internal bool MobileSticksAllowed => !MobileWindowOpen && !HoldsPlayer && !SideWindowOpen && !_systemMenu && !_settingsOpen
         && !KeyboardCaptured && !_questWindow.Open && !_partyWindow.Open && !PlayerDead && _inventory.Dragging == Guid.Empty && _warehouse.Dragging == Guid.Empty;
 
-    private bool MinimapShown => _mapVisible && !World.MapHidden;
+    internal bool MinimapShown => _mapVisible && !World.MapHidden;
+
+    private Rectangle MinimapBox(HudLayout layout) => HudMinimap.Box(layout, _context.PlatformInput?.Sticks.Layout.Positions.Minimap ?? default);
+
+    private bool MinimapContains(HudLayout layout, Point pointer)
+    {
+        var box = MinimapBox(layout);
+        return (IsMobile ? HudMinimap.Footprint(box) : box).Contains(pointer);
+    }
 
     // Renders the target frame's 3D portrait into its own target. Call before the world and HUD draw of the frame: binding
     // another target discards the back buffer.
@@ -679,7 +698,7 @@ public sealed partial class GameplayHud : IDisposable
         if (MinimapShown)
         {
             Combat.CollectNpcPositions(_minimapNpcs);
-            _minimap.Draw(_painter, layout, World, _minimapNpcs, MinimapParty(), HudMinimap.Box(layout).Contains(pointer));
+            _minimap.Draw(_painter, layout, World, _minimapNpcs, MinimapParty(), MinimapContains(layout, pointer), MinimapBox(layout));
         }
 
         Combat.DrawTarget(_painter, layout, TargetId, _context.Presentation.Requested.ClassicTargetHealthBar, _portrait.Texture(TargetId),
@@ -692,7 +711,10 @@ public sealed partial class GameplayHud : IDisposable
         _siegeBoard.Draw(_painter, layout, InCastleField, _clock.Elapsed.TotalMilliseconds, Combat.OwnClan);
         _bellatraBoard.Draw(_painter, layout);
         _personalShop.Draw(_painter);
-        _chat.Window.Draw(_painter, layout, SideWindowOpen);
+        if (ChatVisible)
+        {
+            _chat.Window.Draw(_painter, layout, ChatLifted);
+        }
 
         if (_statusSlide.Visible)
         {
@@ -715,6 +737,10 @@ public sealed partial class GameplayHud : IDisposable
             _inventoryPanel.ClockMs = _clock.Elapsed.TotalMilliseconds;
             _inventoryPanel.Draw(_painter, PanelOrigin(layout, _inventorySlide), _state, _inventory, _icons, pointer, _inventorySlide.FullyOpen,
                 _warehouse.Carried);
+            if (IsMobile)
+            {
+                _inventoryPanel.DrawBelt(_painter, PanelOrigin(layout, _inventorySlide), _state, _inventory, _icons);
+            }
         }
         else
         {
@@ -746,7 +772,7 @@ public sealed partial class GameplayHud : IDisposable
         {
             DrawMobileCompact(layout, barView);
         }
-        else
+        else if (!IsMobile)
         {
             _bar.Draw(_painter, layout, _state, barView);
             _inventoryPanel.DrawBelt(_painter, HudInventoryLayout.Origin(layout), _state, _inventory, _icons);
@@ -764,11 +790,11 @@ public sealed partial class GameplayHud : IDisposable
         _skillHud.DrawQuestTimer(_painter, _questView, QuestTimeLeftMs);
 
         StringEffect.Draw(_painter, layout);
-        if (!MobileCompactShown)
+        if (!IsMobile)
         {
             _bar.DrawHoverText(_painter, layout, _state, pointer);
         }
-        if (_systemMenu)
+        if (_systemMenu && !IsMobile)
         {
             HudSystemMenu.Draw(_painter, layout, pointer);
         }
@@ -903,13 +929,14 @@ public sealed partial class GameplayHud : IDisposable
         _restart.Draw(_painter, layout, pointer, RestartOffer?.FieldOpen == true, InCastleField);
         _painter.Flush();
         _notice.Draw(_painter, layout);
+        DrawMobileMenu(layout);
         _painter.End();
         DrawBellatraShow();
     }
 
-    private HudLayout Layout() => HudLayout.Of(_context.GraphicsDevice.Viewport);
+    private HudLayout Layout() => HudLayout.Of(_context.GraphicsDevice.Viewport, IsMobile);
 
-    private static Point PanelOrigin(HudLayout layout, HudSlide slide) => HudInventoryLayout.Origin(layout, slide.Offset);
+    private static Point PanelOrigin(HudLayout layout, HudSlide slide) => HudInventoryLayout.PanelOrigin(layout, slide.Offset);
 
     private static bool WindowContains(HudLayout layout, HudSlide slide, Point pointer) =>
         slide.Visible && HudInventoryLayout.Window(PanelOrigin(layout, slide)).Contains(pointer);

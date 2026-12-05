@@ -29,7 +29,8 @@ internal static class MobileCompactLayout
         var size = SlotSize(layout);
         var gap = Gap(layout);
         var width = HudSkillBindings.ShortcutCount * size + (HudSkillBindings.ShortcutCount - 1) * gap;
-        var top = assigning ? layout.Height - 200 - size - gap : Central(layout).Top - size - gap;
+        var panelTop = layout.Mobile ? (layout.Height - 200) / 2 : layout.Height - 200;
+        var top = assigning ? panelTop - size - gap : Central(layout).Top - size - gap;
         return new Rectangle((layout.Width - width) / 2 + index * (size + gap), Math.Max(0, top), size, size);
     }
 

@@ -6,13 +6,12 @@ namespace PristonTale.Gameplay.UI.Input;
 // Drawing and contact routing use the same editable control geometry.
 internal sealed class MobileStickOverlay : IDisposable
 {
-    private static readonly string[] Labels = ["1", "2", "3", "Run", "Inv", "Skills", "Stats", "Quest", "Party", "Menu", "Edit", "Gfx", "Perf", "Target", "Attack", "Skill", "Chat", "Talk", "Item", "Loot", "Map"];
+    private static readonly string[] Labels = ["1", "2", "3", "Run", "Inv", "Skills", "Stats", "Quest", "Party", "More", "Edit", "Gfx", "Perf", "Target", "Attack", "Skill", "Chat", "Talk", "Item", "Loot", "Map"];
     private static readonly string[] EditorLabels = ["Save", "Reset", "Cancel", "Size", "Opacity", "Group", "Hand"];
     private readonly Texture2D _disc;
     private readonly SpriteFont _font;
     private readonly Vector2[] _labelSizes = new Vector2[MobileShortcutBar.Count];
     private readonly Vector2[] _editorSizes = new Vector2[EditorLabels.Length];
-    private readonly Vector2 _perfOnSize;
     private readonly Vector2 _individualSize;
 
     public MobileStickOverlay(GraphicsDevice device, SpriteFont font)
@@ -26,7 +25,6 @@ internal sealed class MobileStickOverlay : IDisposable
         {
             _editorSizes[i] = font.MeasureString(EditorLabels[i]);
         }
-        _perfOnSize = font.MeasureString("Perf on");
         _individualSize = font.MeasureString("Single");
         const int size = 64;
         _disc = new Texture2D(device, size, size);
@@ -43,7 +41,7 @@ internal sealed class MobileStickOverlay : IDisposable
         _disc.SetData(pixels);
     }
 
-    public void Draw(SpriteBatch batch, Viewport viewport, MobileSticks sticks, bool telemetry)
+    public void Draw(SpriteBatch batch, Viewport viewport, MobileSticks sticks)
     {
         if (!sticks.Enabled)
         {
@@ -55,8 +53,10 @@ internal sealed class MobileStickOverlay : IDisposable
         DrawStick(batch, sticks.Layout.StickBounds(viewport.Width, viewport.Height, true), sticks.Orbit, sticks.Layout.Alpha);
         for (var i = 0; i < MobileShortcutBar.Count; i++)
         {
-            var enabled = telemetry && MobileShortcutBar.Action(i) == MobileShortcutAction.Telemetry;
-            DrawButton(batch, sticks.Layout.ShortcutBounds(viewport.Width, viewport.Height, i), enabled ? "Perf on" : Labels[i], enabled ? _perfOnSize : _labelSizes[i], sticks.Layout.Alpha);
+            if (MobileShortcutBar.IsDirect(i))
+            {
+                DrawButton(batch, sticks.Layout.ShortcutBounds(viewport.Width, viewport.Height, i), Labels[i], _labelSizes[i], sticks.Layout.Alpha);
+            }
         }
         if (sticks.Editing)
         {

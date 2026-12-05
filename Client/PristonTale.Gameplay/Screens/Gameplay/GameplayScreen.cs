@@ -198,6 +198,7 @@ public sealed class GameplayScreen : GameScreen
                 Context.Presentation.Requested = layout.Apply(Context.Presentation.Requested);
             }
             input.Sticks.Configure(MobileControlLayout.From(Context.Presentation.Requested));
+            input.Sticks.MinimapVisible = _hud.MinimapShown;
             input.Sticks.SetEnabled(_scene.CameraInputEnabled && _hud.MobileSticksAllowed);
             _scene.MobileControls = true;
             _scene.MobileMove = input.Sticks.Movement;
@@ -207,7 +208,7 @@ public sealed class GameplayScreen : GameScreen
             _scene.MobileSkillRight = _hud.Bindings.MobileSkillRight;
             _scene.MobileActions = input.Sticks.Enabled && !input.Sticks.Editing ? _hud.MobileCombatActions : default;
             _scene.MobileHeld = input.Sticks.Enabled && !input.Sticks.Editing ? input.Sticks.HeldShortcuts : default;
-            if (!_scene.CameraInputEnabled || input.Sticks.Editing)
+            if (!_scene.CameraInputEnabled || input.Sticks.Editing || _hud.MobileWindowOpen || _hud.KeyboardCaptured)
             {
                 _scene.MovementLocked = true;
             }
@@ -247,8 +248,7 @@ public sealed class GameplayScreen : GameScreen
         _hud.Draw();
         if (_mobileOverlay is not null)
         {
-            _mobileOverlay.Draw(Context.SpriteBatch, Context.GraphicsDevice.Viewport, Context.PlatformInput.Sticks,
-                Context.Presentation.Requested.PerformanceTelemetry);
+            _mobileOverlay.Draw(Context.SpriteBatch, Context.GraphicsDevice.Viewport, Context.PlatformInput.Sticks);
         }
     }
 

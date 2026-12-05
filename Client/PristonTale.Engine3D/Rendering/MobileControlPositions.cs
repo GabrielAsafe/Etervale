@@ -30,6 +30,8 @@ public readonly record struct MobileControlPositions
     public MobileControlOffset Map { get; init; }
     public MobileControlOffset Movement { get; init; }
     public MobileControlOffset Camera { get; init; }
+    // The map is a HUD widget, not a shortcut or stick.
+    public MobileControlOffset Minimap { get; init; }
     public const int Count = 23;
 
     public MobileControlOffset Get(int index) => index switch
@@ -95,6 +97,6 @@ public readonly record struct MobileControlPositions
         {
             result = result.With(index, Get(index).Validated());
         }
-        return result;
+        return result with { Minimap = Minimap.Validated() };
     }
 }

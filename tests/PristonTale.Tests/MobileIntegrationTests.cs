@@ -3,6 +3,9 @@ using PristonTale.Engine3D.Diagnostics;
 using PristonTale.Engine3D.IO;
 using PristonTale.Engine3D.Rendering;
 using PristonTale.Gameplay.UI.Input;
+using PristonTale.Gameplay.UI;
+using PristonTale.Gameplay.UI.Widgets;
+using PristonTale.Gameplay.Screens.Framework;
 
 namespace PristonTale.Tests;
 
@@ -21,6 +24,8 @@ internal static class MobileIntegrationTests
         yield return ("mobile world taps wait for release and multi-touch suppresses selection", WorldGesture);
         yield return ("mobile individual layout and appearance survive settings round trip", IndividualSettingsAsync);
         yield return ("mobile combat shortcut exposes press and held state", CombatButtons);
+        yield return ("mobile minimap moves independently and respects save, cancel and viewport", MinimapEditing);
+        yield return ("mobile diagnostics stay centered and away from screen edges", DiagnosticsPlacement);
     }
 
     private static TouchContact At(TouchPhase phase, Point point, long finger = 1) => new(phase, 1, finger, point.X / 1000f, point.Y / 1000f);
@@ -54,6 +59,54 @@ internal static class MobileIntegrationTests
         return Task.CompletedTask;
     }
 
+    private static Task MinimapEditing()
+    {
+        var sticks = new MobileSticks();
+        sticks.SetEnabled(true);
+        sticks.MinimapVisible = true;
+        sticks.BeginEditing();
+        var initial = sticks.Layout.MinimapHitBounds(1000, 1000);
+        Drag(sticks, initial.Center, new Point(500, 300));
+        var changed = sticks.Layout;
+        Assert.True(changed.Positions.Minimap != default && changed.LeftX == 0 && changed.RightX == 0 && sticks.Movement == Vector2.Zero,
+            "moving the minimap changed a control group or moved the player");
+        Assert.True(changed.MinimapHitBounds(1000, 1000).Contains(new Point(500, 300)), "map did not follow the editing contact");
+        sticks.Consume(At(TouchPhase.Down, MobileControlLayout.EditorButton(1000, 1000, 0).Center), 1000, 1000);
+        Assert.True(sticks.TryTakeLayout(out var accepted) && accepted == changed, "minimap save lost the position");
+        sticks.BeginEditing();
+        sticks.Consume(At(TouchPhase.Down, MobileControlLayout.EditorButton(1000, 1000, 5).Center), 1000, 1000);
+        Drag(sticks, changed.MinimapHitBounds(1000, 1000).Center, new Point(700, 500));
+        Assert.True(sticks.Layout.Positions.Minimap != changed.Positions.Minimap, "single mode did not move the map");
+        sticks.Consume(At(TouchPhase.Down, MobileControlLayout.EditorButton(1000, 1000, 2).Center), 1000, 1000);
+        Assert.True(!sticks.TryTakeLayout(out _) && sticks.Layout == accepted, "cancel kept an unsaved minimap move");
+        foreach (var size in new[] { new Point(2400, 1080), new Point(1080, 2400), new Point(320, 320) })
+        {
+            var layout = HudLayout.Create(size.X, size.Y, mobile: true);
+            var extreme = changed.DragMinimap(size.X, size.Y, new Vector2(-size.X * 2f, -size.Y * 2f));
+            var drawn = HudMinimap.Box(layout, extreme.Positions.Minimap);
+            var physical = extreme.MinimapHitBounds(size.X, size.Y);
+            Assert.True(physical == layout.ToPhysical(HudMinimap.Footprint(drawn)) && new Rectangle(0, 0, size.X, size.Y).Contains(physical),
+                "minimap hit area does not match the drawn map and title");
+        }
+        var desktop = HudLayout.Create(800, 600);
+        Assert.True(HudMinimap.Box(desktop, changed.Positions.Minimap) == HudMinimap.Box(desktop), "mobile map position changed the desktop");
+        return Task.CompletedTask;
+    }
+
+    private static Task DiagnosticsPlacement()
+    {
+        foreach (var size in new[] { new Point(2400, 1080), new Point(1080, 2400), new Point(320, 320) })
+        {
+            var text = new Vector2(1200, 80);
+            var (position, scale) = GameClient.MobileDiagnosticsPlacement(size.X, size.Y, text);
+            Assert.True(scale > 0 && position.X >= size.X * 0.099f && position.Y >= size.Y * 0.149f
+                && position.X + text.X * scale <= size.X * 0.901f && position.Y + text.Y * scale <= size.Y * 0.85f,
+                "diagnostics outside inset bounds");
+            Assert.True(Math.Abs(position.X + text.X * scale / 2f - size.X / 2f) < 0.01f, "diagnostics are not centered");
+        }
+        return Task.CompletedTask;
+    }
+
     private static Task Geometry()
     {
         foreach (var size in new[] { new Point(720, 1280), new Point(1920, 1080), new Point(320, 320), new Point(800, 600) })
@@ -62,6 +115,10 @@ internal static class MobileIntegrationTests
             var viewport = new Rectangle(0, 0, size.X, size.Y);
             for (var index = 0; index < MobileShortcutBar.Count; index++)
             {
+                if (!MobileShortcutBar.IsDirect(index))
+                {
+                    continue;
+                }
                 var box = layout.ShortcutBounds(size.X, size.Y, index);
                 Assert.True(viewport.Contains(box), "moved control outside screen");
                 Assert.True(MobileShortcutBar.IsLeft(index) ? box.Right <= size.X / 2 : box.Left >= size.X / 2, "crossed group boundary");
@@ -69,7 +126,7 @@ internal static class MobileIntegrationTests
                 Assert.True(!box.Intersects(layout.StickBounds(size.X, size.Y, true)), "camera overlap");
                 for (var other = 0; other < index; other++)
                 {
-                    Assert.True(!box.Intersects(layout.ShortcutBounds(size.X, size.Y, other)), "shortcut overlap");
+                    Assert.True(!MobileShortcutBar.IsDirect(other) || !box.Intersects(layout.ShortcutBounds(size.X, size.Y, other)), "shortcut overlap");
                 }
             }
         }
@@ -219,7 +276,7 @@ internal static class MobileIntegrationTests
 
     private static async Task IndividualSettingsAsync()
     {
-        var positions = default(MobileControlPositions).With(0, new MobileControlOffset(0.01f, -0.01f));
+        var positions = default(MobileControlPositions).With(0, new MobileControlOffset(0.01f, -0.01f)) with { Minimap = new MobileControlOffset(-0.2f, -0.3f) };
         var layout = new MobileControlLayout(0, 0, 0, 0, 80, 55, positions);
         var settings = layout.Apply(new ClientSettings());
         Assert.True(MobileControlLayout.From(settings) == layout && layout.Alpha == 0.55f, "layout settings conversion failed");

@@ -1,10 +1,129 @@
+using Microsoft.Xna.Framework;
 using PristonTale.Gameplay.UI.Input;
+using PristonTale.Gameplay.UI.Rendering;
 
 namespace PristonTale.Gameplay.UI;
 
 public sealed partial class GameplayHud
 {
     internal MobileShortcutAction MobileCombatActions { get; private set; }
+    private bool IsMobile => _context.PlatformInput is not null;
+    private bool _mobileMenu;
+    internal bool MobileWindowOpen => IsMobile && (_mobileMenu || _systemMenu || _settingsOpen || SideWindowOpen
+        || _inventorySlide.Open || _statusSlide.Open || _skillSlide.Open || _questWindow.Open || _questWindow.Visible
+        || _partyWindow.Open || _partyWindow.Visible || _helpWindow.IsOpen || HoldsPlayer);
+    private bool MobileBackAvailable => IsMobile && !PlayerDead && !_context.Presentation.AwaitingConfirmation
+        && (MobileWindowOpen || KeyboardCaptured || _chat.Window.Open || _inventory.Dragging != Guid.Empty || _warehouse.Dragging != Guid.Empty);
+    private bool MobileChatActions => IsMobile && !PlayerDead && _chat.Window.Focused && !ModalOpen && !_settingsOpen && !_context.Presentation.AwaitingConfirmation;
+    private bool ChatVisible => !IsMobile || !MobileWindowOpen || _chat.Window.Focused;
+    private bool ChatLifted => SideWindowOpen || IsMobile && !_chat.Window.Focused;
+    private bool ChatContains(HudLayout layout, Point pointer) => ChatVisible && _chat.Window.Contains(layout, pointer, ChatLifted);
+
+    private bool CapturesMobileMenu(HudLayout layout, Point pointer) => IsMobile && (MobileWindowOpen
+        || MobileBackAvailable && MobileMenuLayout.TopButton(layout, 0).Contains(pointer)
+        || MobileChatActions && MobileMenuLayout.TopButton(layout, 1).Contains(pointer));
+
+    private bool ClickMobileMenu(HudLayout layout, Point pointer)
+    {
+        if (!IsMobile || PlayerDead || !_context.IsWindowActive || _context.Presentation.AwaitingConfirmation)
+        {
+            return false;
+        }
+        if (MobileChatActions && MobileMenuLayout.TopButton(layout, 1).Contains(pointer))
+        {
+            _chat.Submit(_clock.Elapsed.TotalMilliseconds, _chat.Window.Log.Tab, unfocusAfterSubmit: true);
+            return true;
+        }
+        if (MobileBackAvailable && MobileMenuLayout.TopButton(layout, 0).Contains(pointer))
+        {
+            if (_mobileMenu)
+            {
+                _mobileMenu = false;
+            }
+            else if (_systemMenu)
+            {
+                _systemMenu = false;
+                _mobileMenu = true;
+            }
+            else
+            {
+                ClosePanel();
+            }
+            return true;
+        }
+        if (_mobileMenu)
+        {
+            var index = MobileMenuLayout.Hit(layout, pointer, MobileMenuLayout.Count);
+            _mobileMenu = false;
+            if (index >= 0)
+            {
+                ApplyMobileShortcuts(MobileMenuLayout.Action(index), fromMenu: true);
+            }
+            return true;
+        }
+        if (_systemMenu)
+        {
+            switch (MobileMenuLayout.Hit(layout, pointer, MobileMenuLayout.SystemCount))
+            {
+                case 0:
+                    _systemMenu = false;
+                    _settingsOpen = true;
+                    break;
+                case 1:
+                    _systemMenu = false;
+                    _helpWindow.OpenHelp();
+                    break;
+                case 2:
+                    _systemMenu = false;
+                    ExitRequested?.Invoke();
+                    break;
+                case 3:
+                    ApplyMobileShortcuts(MobileShortcutAction.Telemetry, fromMenu: true);
+                    break;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private void DrawMobileMenu(HudLayout layout)
+    {
+        if (!IsMobile || PlayerDead || _context.Presentation.AwaitingConfirmation)
+        {
+            return;
+        }
+        if (_mobileMenu || _systemMenu)
+        {
+            _painter.Flush();
+            _painter.Fill(new Rectangle(0, 0, layout.Width, layout.Height), Color.FromNonPremultiplied(0, 0, 0, 150));
+            var count = _mobileMenu ? MobileMenuLayout.Count : MobileMenuLayout.SystemCount;
+            for (var index = 0; index < count; index++)
+            {
+                var label = _mobileMenu ? MobileMenuLayout.Label(index) : index switch
+                {
+                    0 => "Settings", 1 => "Help", 2 => "Exit",
+                    _ => _context.Presentation.Requested.PerformanceTelemetry ? "Metrics: on" : "Metrics: off"
+                };
+                DrawMobileButton(MobileMenuLayout.Entry(layout, index, count), label);
+            }
+        }
+        if (MobileBackAvailable)
+        {
+            DrawMobileButton(MobileMenuLayout.TopButton(layout, 0), MobileChatActions ? "Cancel" : "Back");
+        }
+        if (MobileChatActions)
+        {
+            DrawMobileButton(MobileMenuLayout.TopButton(layout, 1), "Send");
+        }
+    }
+
+    private void DrawMobileButton(Rectangle bounds, string label)
+    {
+        _painter.Fill(bounds, new Color(120, 110, 82));
+        var inner = new Rectangle(bounds.X + 2, bounds.Y + 2, bounds.Width - 4, bounds.Height - 4);
+        _painter.Fill(inner, new Color(30, 34, 41));
+        _painter.TextCentered(label, bounds.Left, bounds.Right, bounds.Center.Y - 11, 0.75f);
+    }
 
     internal bool MobileWorldTouchAllowed(Microsoft.Xna.Framework.Point point)
     {
@@ -15,7 +134,7 @@ public sealed partial class GameplayHud
         var layout = Layout();
         var pointer = layout.ToLogical(point);
         var design = new Microsoft.Xna.Framework.Point(pointer.X, pointer.Y - layout.BottomOffset);
-        return !Captures(layout, pointer, design) && !_chat.Window.Contains(layout, pointer, SideWindowOpen);
+        return !Captures(layout, pointer, design) && !ChatContains(layout, pointer);
     }
     private int _mobileTextBox;
 
@@ -34,17 +153,18 @@ public sealed partial class GameplayHud
                 input.HideTextInput();
             }
         }
-        else if (box != _mobileTextBox || clicked && box == 4 && _chat.Window.Contains(layout, pointer, SideWindowOpen))
+        else if (box != _mobileTextBox || clicked && box == 4 && ChatContains(layout, pointer))
         {
             input.ShowTextInput();
         }
         _mobileTextBox = box;
     }
 
-    private void ApplyMobileShortcuts(MobileShortcutAction actions)
+    private void ApplyMobileShortcuts(MobileShortcutAction actions, bool fromMenu = false)
     {
         if ((actions & MobileShortcutAction.Edit) != 0)
         {
+            _context.PlatformInput.Sticks.SetEnabled(true);
             _context.PlatformInput.Sticks.BeginEditing();
             return;
         }
@@ -98,8 +218,15 @@ public sealed partial class GameplayHud
         }
         else if ((actions & MobileShortcutAction.System) != 0)
         {
-            _systemMenu = !_systemMenu;
-            HelpPetKey("System");
+            if (fromMenu)
+            {
+                _systemMenu = true;
+                HelpPetKey("System");
+            }
+            else
+            {
+                _mobileMenu = true;
+            }
         }
 
         if ((actions & MobileShortcutAction.Run) != 0)

@@ -180,6 +180,11 @@ public class Game1 : Game
         }
         if (!_client.DiagnosticsShown)
         {
+            if (capture)
+            {
+                _client.Diagnostics = FormattableString.Invariant($"FPS {sample.FramesPerSecond:F0} | frame p95 {sample.FrameP95Ms:F1} ms")
+                    + FormattableString.Invariant($"\nwork {sample.WorkP95Ms:F1} ms | present {sample.PresentP95Ms:F1} ms");
+            }
             return;
         }
 
