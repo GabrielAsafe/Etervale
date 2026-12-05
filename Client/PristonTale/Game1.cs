@@ -166,6 +166,9 @@ public class Game1 : Game
         var settings = _presentation.Requested;
         var sink = _platformInput as IClientPerformanceSink;
         var capture = settings.PerformanceTelemetry && sink is not null;
+#if DEBUG
+        capture |= AndroidBenchmarkSession.Active && sink is not null;
+#endif
         if ((!_client.DiagnosticsShown && !capture) || !_timing.TrySample(Stopwatch.GetTimestamp(), out var sample))
         {
             return;

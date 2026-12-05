@@ -34,8 +34,14 @@ public static class AccountRegistrationClient
                     greeted = true;
                     var hello = ServerHelloPacket.Read(packet.Span);
                     if (hello.MinimumProtocol > ProtocolVersion.Current || hello.Protocol < ProtocolVersion.Minimum)
+                    {
                         throw new InvalidDataException("Incompatible game protocol.");
-                    if (registration is not { } request) reply.TrySetResult(LoginFailure.None);
+                    }
+
+                    if (registration is not { } request)
+                    {
+                        reply.TrySetResult(LoginFailure.None);
+                    }
                     else
                     {
                         var buffer = new byte[LoginPacket.MaxSize];
@@ -43,21 +49,35 @@ public static class AccountRegistrationClient
                         BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(4), EtervaleOpcodes.RegisterAccount);
                         try
                         {
-                            if (!connection.Send(buffer.AsSpan(0, length))) throw new IOException("Connection closed.");
+                            if (!connection.Send(buffer.AsSpan(0, length)))
+                            {
+                                throw new IOException("Connection closed.");
+                            }
                         }
-                        finally { Array.Clear(buffer); }
+                        finally
+                        {
+                            Array.Clear(buffer);
+                        }
                     }
                 }
                 else if (greeted && registration.HasValue && code == EtervaleOpcodes.LoginResult)
+                {
                     reply.TrySetResult(LoginResultPacket.Read(packet.Span).Status);
+                }
             }
-            catch (Exception ex) { reply.TrySetException(ex); }
+            catch (Exception ex)
+            {
+                reply.TrySetException(ex);
+            }
             return ValueTask.CompletedTask;
         }, deadline.Token);
         try
         {
             var winner = await Task.WhenAny(reply.Task, run).WaitAsync(deadline.Token);
-            if (winner == run && !reply.Task.IsCompleted) throw new IOException("Server closed the connection or does not support registration.");
+            if (winner == run && !reply.Task.IsCompleted)
+            {
+                throw new IOException("Server closed the connection or does not support registration.");
+            }
             return await reply.Task.WaitAsync(deadline.Token);
         }
         finally

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Content;
 using Microsoft.Xna.Framework.Graphics;
@@ -65,16 +66,21 @@ public sealed class GameClient : IDisposable
 
     public void LoadContent()
     {
+        var started = Stopwatch.GetTimestamp();
         _spriteBatch = new SpriteBatch(_graphicsDevice);
         var font = _content.Load<SpriteFont>("Fonts/UI");
         _font = font;
         _uiAtlas = HudAtlas.LoadBootstrap(_graphicsDevice, _assetRoot, ConsoleClientLog.Instance);
         _cursor = HudCursor.Load(_graphicsDevice, _assetRoot, ConsoleClientLog.Instance);
         _cursor.Show(HudCursorKind.Default);
+        var uiReady = Stopwatch.GetTimestamp();
         _sky = PristonSkyLibrary.LoadBootstrap(_graphicsDevice, _assetRoot, ConsoleClientLog.Instance);
+        var skyReady = Stopwatch.GetTimestamp();
         _effects = PristonTale.Gameplay.Effects.EffectLibrary.LoadBootstrap(_graphicsDevice, _content, _assetRoot, ConsoleClientLog.Instance);
+        var effectsStarted = Stopwatch.GetTimestamp();
         _audio = PristonAudioLibrary.LoadBootstrap(_assetRoot, ConsoleClientLog.Instance);
         _audio.ApplySettings(_presentation.Requested);
+        var audioReady = Stopwatch.GetTimestamp();
         _backend = new GameServerConnection(_serverAddress);
         _context = new ScreenContext(
             _graphicsDevice,
@@ -94,6 +100,14 @@ public sealed class GameClient : IDisposable
         _displayConfirmation = new DisplayConfirmation(_context);
         // First screen: the opening / authentication scene (the login form overlays it next).
         SetScreen(new OpeningScreen(_context));
+        var ready = Stopwatch.GetTimestamp();
+        ConsoleClientLog.Instance.Info($"[Bootstrap] ui_ms={Stopwatch.GetElapsedTime(started, uiReady).TotalMilliseconds:F1}"
+            + $" sky_ms={Stopwatch.GetElapsedTime(uiReady, skyReady).TotalMilliseconds:F1}"
+            + $" effects_init_ms={Stopwatch.GetElapsedTime(skyReady, effectsStarted).TotalMilliseconds:F1}"
+            + $" audio_ms={Stopwatch.GetElapsedTime(effectsStarted, audioReady).TotalMilliseconds:F1}"
+            + $" opening_ms={Stopwatch.GetElapsedTime(audioReady, ready).TotalMilliseconds:F1}"
+            + $" total_ms={Stopwatch.GetElapsedTime(started, ready).TotalMilliseconds:F1}"
+            + $" atlas_bytes={_uiAtlas.TextureBytes} sky_texture_bytes={_sky.TextureBytes}");
     }
 
     public bool HandleEscape() => _screen?.HandleEscape() == true;
@@ -139,6 +153,19 @@ public sealed class GameClient : IDisposable
         if (_shutdown is null)
         {
             _screen?.Draw();
+#if DEBUG
+            if (AndroidBenchmarkSession.Active)
+            {
+                if (_screen is OpeningScreen)
+                {
+                    AndroidBenchmarkSession.MarkLoginDraw();
+                }
+                else if (!AndroidBenchmarkSession.WorldDrawn && _screen is PristonTale.Gameplay.Screens.Gameplay.GameplayScreen && RenderMetrics is not null)
+                {
+                    AndroidBenchmarkSession.MarkWorldDraw();
+                }
+            }
+#endif
             _displayConfirmation?.Draw();
             DrawDiagnostics();
             return;

@@ -39,13 +39,18 @@ the in-game Settings panel, and how a change reaches the display, the renderer a
   A missing file is created with every key at its default.
 - JSON: camelCase property names, case-sensitive, indented on save. Enums are written and read by name.
   `ClientSettingsJsonContext` supplies generated metadata for load and save; missing fields are supplemented from
-  a default `ClientSettings` before deserialization. Explicit values and the strict unknown-member check are preserved.
+  a default `ClientSettings` before deserialization. Explicit current values and the strict unknown-member check
+  are preserved.
+  The known older mobile fields `mobileResolution` (High/Medium/Low or 0/1/2) and `mobileRealisticSky` supply
+  `sceneScalePercent` (100/75/50) and `realisticSky` only when the current keys are absent. The old boolean
+  `depthPrepass` and `cameraSceneryCollision` are accepted but no longer configure the renderer or camera.
+  Malformed legacy values are refused. No other unknown fields are accepted.
 - The Android host owns the surface extent and orientation. It retains desktop window preferences without applying
   or updating them from surface resize events. Its settings panel starts at VSync; scene quality and audio settings
   use the same contracts and save path as desktop. Desktop display previews and confirmation remain unchanged.
 - Load (`ClientSettingsStore.Load`, on the main thread before the window is created):
   - no file: defaults, and the defaults are queued for saving;
-  - `version` other than 1, malformed JSON, `null`, or **any unknown property** (`UnmappedMemberHandling.Disallow`, so a
+  - `version` other than 1, malformed JSON, `null`, or **an unknown property outside the legacy set above** (`UnmappedMemberHandling.Disallow`, so a
     typo such as `maxFPS` counts): defaults are used, the error is logged (the panel says "Settings need
     attention"), and the store turns read-only so the user's file is never overwritten in that session;
   - otherwise the document is deserialized (missing fields take their defaults) and `Validate` replaces each invalid

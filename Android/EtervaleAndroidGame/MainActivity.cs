@@ -150,9 +150,15 @@ public sealed partial class MainActivity : Activity
         async Task LaunchAsync(bool local, bool lan, string? endpoint = null)
         {
             LauncherTrace($"launch.request local={local} shareLan={lan} explicitEndpoint={endpoint is not null}");
-            if (_accountOperation || Volatile.Read(ref _gameRunning) != 0) return;
+            if (_accountOperation || Volatile.Read(ref _gameRunning) != 0)
+            {
+                return;
+            }
 #if ETERVALE_LOCAL_SERVER
-            if (local && !await ChooseLocalAccountAsync()) return;
+            if (local && !await ChooseLocalAccountAsync())
+            {
+                return;
+            }
 #else
             if (local)
             {
@@ -160,7 +166,10 @@ public sealed partial class MainActivity : Activity
                 return;
             }
 #endif
-            if (IsFinishing || IsDestroyed || Interlocked.CompareExchange(ref _gameRunning, 1, 0) != 0) return;
+            if (IsFinishing || IsDestroyed || Interlocked.CompareExchange(ref _gameRunning, 1, 0) != 0)
+            {
+                return;
+            }
             offline.Enabled = shareLan.Enabled = false;
             multiplayer.Enabled = online.Enabled = characters.Enabled = false;
 #if ETERVALE_LOCAL_SERVER
@@ -173,7 +182,10 @@ public sealed partial class MainActivity : Activity
                 var settingsPath = Path.Combine(root, "client-settings.json");
                 var assetRoot = Path.Combine(root, "assets");
                 LauncherTrace($"launch.storage assets={Directory.Exists(assetRoot)} settings={File.Exists(settingsPath)} external={root != privateRoot}");
-                if (!Directory.Exists(assetRoot)) throw new DirectoryNotFoundException(assetRoot);
+                if (!Directory.Exists(assetRoot))
+                {
+                    throw new DirectoryNotFoundException(assetRoot);
+                }
                 var provider = new ApkContentProvider(ApplicationContext?.Assets ?? throw new IOException("APK assets are unavailable."));
 #if ETERVALE_LOCAL_SERVER
                 if (local)
@@ -206,18 +218,27 @@ public sealed partial class MainActivity : Activity
                 LauncherTrace("launch.session.start");
                 await RunSessionAsync(settingsPath, assetRoot, provider, endpoint);
                 LauncherTrace("launch.session.end");
-                if (!IsDestroyed) status.Text = "Jogo terminado.";
+                if (!IsDestroyed)
+                {
+                    status.Text = "Jogo terminado.";
+                }
             }
             catch (Exception exception)
             {
                 LauncherFailure("launch.session", exception);
                 Log.Error("Etervale", exception.ToString());
-                if (!IsDestroyed) status.Text = exception.GetBaseException().Message;
+                if (!IsDestroyed)
+                {
+                    status.Text = exception.GetBaseException().Message;
+                }
             }
             finally
             {
 #if ETERVALE_LOCAL_SERVER
-                if (localHost is not null) await EtervaleAndroidServer.StopAsync(localHost);
+                if (localHost is not null)
+                {
+                    await EtervaleAndroidServer.StopAsync(localHost);
+                }
 #endif
                 Interlocked.Exchange(ref _gameRunning, 0);
                 if (!IsDestroyed)
@@ -233,7 +254,10 @@ public sealed partial class MainActivity : Activity
         void Connect(bool lan)
         {
             LauncherTrace(lan ? "mode.join.lan" : "mode.join.online");
-            if (_accountOperation || Volatile.Read(ref _gameRunning) != 0) return;
+            if (_accountOperation || Volatile.Read(ref _gameRunning) != 0)
+            {
+                return;
+            }
             var root = FilesDir!.AbsolutePath;
             var saved = Path.Combine(root, lan ? "lan-address.txt" : "online-address.txt");
             var previous = File.Exists(saved) ? File.ReadAllText(saved) : "";
@@ -488,6 +512,42 @@ public sealed partial class MainActivity : Activity
 
         multiplayer.Click += (_, _) => OpenConnection(true);
         online.Click += (_, _) => OpenConnection(false);
+#if DEBUG
+        if (Volatile.Read(ref _gameRunning) == 0)
+        {
+            _ = RunBenchmarkAsync();
+        }
+
+        async Task RunBenchmarkAsync()
+        {
+            var root = FilesDir?.AbsolutePath;
+            if (root is null || !PristonTale.Gameplay.Screens.Framework.AndroidBenchmarkSession.LoadOnce(root))
+            {
+                return;
+            }
+
+            try
+            {
+                var saved = Path.Combine(root, "online-address.txt");
+                if (!File.Exists(saved))
+                {
+                    PristonTale.Gameplay.Screens.Framework.AndroidBenchmarkSession.Mark("failed_endpoint_missing");
+                    return;
+                }
+
+                await LaunchAsync(false, false, File.ReadAllText(saved));
+                PristonTale.Gameplay.Screens.Framework.AndroidBenchmarkSession.Mark("session_ended");
+            }
+            catch (Exception)
+            {
+                PristonTale.Gameplay.Screens.Framework.AndroidBenchmarkSession.Mark("failed_launcher");
+            }
+            finally
+            {
+                PristonTale.Gameplay.Screens.Framework.AndroidBenchmarkSession.Reset();
+            }
+        }
+#endif
 
     }
 

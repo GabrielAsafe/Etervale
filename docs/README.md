@@ -84,3 +84,7 @@ The MonoGame fork documents itself in [monogame/README.md](../monogame/README.md
 - Name code by repository-relative path and type or member name, not by line number.
 - Never cite the original source; describe original behavior and formats in Etervale's own terms (see AGENTS.md).
 - Keep each fact in one doc and link to it from the others.
+
+## Research records
+
+- [Android ASTC baseline and future research (2026-12-05)](research/astc-android-baseline.md).

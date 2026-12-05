@@ -850,6 +850,10 @@ static VkFormat ToVkFormat(MGSurfaceFormat format)
 		return VK_FORMAT_BC3_SRGB_BLOCK;
 	case MGSurfaceFormat::Dxt1a:
 		return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+	case MGSurfaceFormat::Astc4X4Rgba:
+		return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+	case MGSurfaceFormat::Astc4X4RgbaSRgb:
+		return VK_FORMAT_ASTC_4x4_SRGB_BLOCK;
 	case MGSurfaceFormat::Depth32Float:
 		return VK_FORMAT_D32_SFLOAT;
 	default:
@@ -1786,6 +1790,10 @@ MGG_GraphicsDevice* MGG_GraphicsDevice_Create(MGG_GraphicsSystem* system, MGG_Gr
 		enabledFeatures.independentBlend = VK_TRUE;
 	}
 
+	// Compressed sampled images require the matching logical-device feature (issue 038).
+	enabledFeatures.textureCompressionBC = device->deviceFeatures.textureCompressionBC;
+	enabledFeatures.textureCompressionASTC_LDR = device->deviceFeatures.textureCompressionASTC_LDR;
+
 	VkDeviceCreateInfo deviceCreateInfo = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
 	deviceCreateInfo.queueCreateInfoCount = 1;
 	deviceCreateInfo.pQueueCreateInfos = &queueCreateInfo;
@@ -2131,6 +2139,52 @@ void MGG_GraphicsDevice_Destroy(MGG_GraphicsDevice* device)
 	delete device;
 }
 
+// Query the exact usage of sampled textures created by MGVK_Texture_Create (issue 038).
+MG_EXPORT mgbool MGG_GraphicsDevice_SupportsCompressedTexture2D(MGG_GraphicsDevice* device,
+	MGSurfaceFormat format, mgint width, mgint height, mgint mipmaps, mgint slices)
+{
+	if (device == nullptr || width <= 0 || height <= 0 || mipmaps <= 0 || slices <= 0)
+		return false;
+
+	switch (format)
+	{
+	case MGSurfaceFormat::Dxt1:
+	case MGSurfaceFormat::Dxt1a:
+	case MGSurfaceFormat::Dxt1SRgb:
+	case MGSurfaceFormat::Dxt3:
+	case MGSurfaceFormat::Dxt3SRgb:
+	case MGSurfaceFormat::Dxt5:
+	case MGSurfaceFormat::Dxt5SRgb:
+		if (!device->deviceFeatures.textureCompressionBC)
+			return false;
+		break;
+	case MGSurfaceFormat::Astc4X4Rgba:
+	case MGSurfaceFormat::Astc4X4RgbaSRgb:
+		if (!device->deviceFeatures.textureCompressionASTC_LDR)
+			return false;
+		break;
+	default:
+		return false;
+	}
+
+	const auto vkFormat = ToVkFormat(format);
+	VkFormatProperties properties = {};
+	vkGetPhysicalDeviceFormatProperties(device->physicalDevice, vkFormat, &properties);
+	const VkFormatFeatureFlags required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+	if ((properties.optimalTilingFeatures & required) != required)
+		return false;
+
+	VkImageFormatProperties image = {};
+	const auto result = vkGetPhysicalDeviceImageFormatProperties(device->physicalDevice, vkFormat,
+		VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
+		VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, 0, &image);
+	return result == VK_SUCCESS && (image.sampleCounts & VK_SAMPLE_COUNT_1_BIT) != 0
+		&& static_cast<uint32_t>(width) <= image.maxExtent.width
+		&& static_cast<uint32_t>(height) <= image.maxExtent.height
+		&& static_cast<uint32_t>(mipmaps) <= image.maxMipLevels
+		&& static_cast<uint32_t>(slices) <= image.maxArrayLayers;
+}
+
 void MGG_GraphicsDevice_GetCaps(MGG_GraphicsDevice* device, MGG_GraphicsDevice_Caps& caps)
 {
 	assert(device != nullptr);
@@ -2154,8 +2208,10 @@ void MGG_GraphicsDevice_GetCaps(MGG_GraphicsDevice* device, MGG_GraphicsDevice_C
 	caps.SupportsPackedDepthStencil = true;
 	caps.SupportsDepthNonLinear = false;
 	caps.SupportsTextureMaxLevel = true;
-	caps.SupportsDxt1 = true;
-	caps.SupportsS3tc = true;
+	caps.SupportsDxt1 = MGG_GraphicsDevice_SupportsCompressedTexture2D(device, MGSurfaceFormat::Dxt1, 4, 4, 1, 1);
+	caps.SupportsS3tc = caps.SupportsDxt1
+		&& MGG_GraphicsDevice_SupportsCompressedTexture2D(device, MGSurfaceFormat::Dxt3, 4, 4, 1, 1)
+		&& MGG_GraphicsDevice_SupportsCompressedTexture2D(device, MGSurfaceFormat::Dxt5, 4, 4, 1, 1);
 	caps.SupportsSRgb = true;
 	caps.SupportsDepthClamp = true;
 	caps.SupportsTextureArrays = true;
@@ -7814,7 +7870,7 @@ MG_EXPORT void MGG_GraphicsDevice_GetNativeHandles(const MGG_GraphicsDevice* dev
 // MGG.EnsureRuntimeVersion) checks before anything else: a library built from other sources (the official package, or
 // a stale build of the fork) would fail later at the first missing export, or worse, call an export whose arguments
 // changed. Bumped with every change of an exported function (monogame/issues/002-runtime-version.md).
-#define MGVK_ETERVALE_RUNTIME_VERSION 12
+#define MGVK_ETERVALE_RUNTIME_VERSION 13
 
 MG_EXPORT mgint MGG_Etervale_RuntimeVersion()
 {

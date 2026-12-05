@@ -4,7 +4,7 @@ The installed-game runner collects comparable samples without root, a test accou
 useful on devices that stutter, run out of memory or react differently to surface changes. It exercises the real
 client, not a second renderer or a separate set of gameplay rules.
 
-## Requirements and safety
+## Passive runner requirements and safety
 
 - Python 3.10+ and Android SDK platform-tools (`adb`), with USB debugging authorized. The scripts use the Python
   standard library. Pass `--adb PATH` if needed, and `--serial SERIAL` when more than one device is attached.
@@ -76,7 +76,45 @@ memory pressure; battery temperature is not GPU temperature. These measurements 
 
 The game's frame path publishes fixed-size samples into a bounded single-producer/single-consumer buffer; log
 formatting and I/O are done by an Android worker. The existing profiler and F9 diagnostics remain separate.
-Actual Vulkan validation, GPU pass timings, ANR/crash classification, boot/streaming stages, automatic login and
-world scenarios, and server-side tick/latency measurements are not covered by this runner. They need additional
-instrumentation and scenarios. A process that stays alive is not necessarily responsive. Use the desktop
+Actual Vulkan validation, GPU pass timings, ANR/crash classification, and server-side tick/latency measurements
+are not covered by the passive runner. The opt-in Debug benchmark below records startup and selected loading stages.
+A process that stays alive is not necessarily responsive. Use the desktop
 `--benchmark-render` probe and physical captures for visual/performance changes; see [testing](../../docs/testing.md).
+
+## Concurrent texture and startup benchmark
+
+`benchmark_e2e.py` reuses the passive collector for a warmup and a steady capture, with optional rotation. Use
+`--observe` on already running games with Perf enabled. Use `--cold-start` only on a Debug APK containing the
+benchmark hook, with each device already configured with the desired online server and with dedicated test accounts.
+Close any valuable active game session before running it: the cold-start scenario force-stops the application.
+No APK installation, database modification, or graphics preference change is performed by the runner.
+
+```sh
+python3 -B tests/android/benchmark_e2e.py --observe --device phone-a SERIAL_A --device phone-b SERIAL_B --out NEW_REPORT_DIR
+python3 -B tests/android/benchmark_e2e.py --cold-start --device phone-a SERIAL_A --device phone-b SERIAL_B \
+    --login phone-a ACCOUNT_A CHARACTER_A --login phone-b ACCOUNT_B CHARACTER_B --password TEST_PASSWORD --out NEW_REPORT_DIR
+```
+
+The same Python commands work on Windows (use `python` instead of `python3`, and put arguments on one line).
+The cold-start request is written using `run-as` and standard input, with private permissions; the Debug host consumes
+and deletes it before starting the game using the saved online endpoint. The runner also attempts cleanup in `finally`.
+The ordinary login and character-selection APIs run against the real server; the native launcher dialogs are bypassed.
+Test credentials are explicit command-line arguments and are not written to reports, source files or logs by the runner.
+They may be visible in the host's shell history and process list. Do not use production credentials. Release builds
+exclude the request reader and automatic login/selection paths. No test hooks are exposed through network requests.
+
+`--apk PATH` verifies the installed APK SHA-256 on all devices before any force-stop; without it, the installed version
+and an optional operator build label are recorded but the exact binary identity is not verified. The startup report
+contains numeric host-relative milestone times, PSS/RSS samples and allowlisted sky/bootstrap/streaming/cache values where
+emitted.
+The first gameplay draw marker is recorded after rendering a world frame, not after presentation or full background
+streaming completion. `--warmup` and `--seconds` control the subsequent steady capture; `--rotate` is optional and
+uses the same restoration logic as the passive runner. Rotation is not part of the default texture comparison.
+`cmd gpu vkjson` is queried after timing and only the advertised BC/ETC2/ASTC feature flags and GPU name are kept;
+absence of a result means unknown support. The flags do not prove that the application enabled the format or that
+its upload path supports it. Reports are written under the caller's new output directory.
+
+Compare original and cooked assets on the same APK configuration, server, character, graphics settings, map and camera.
+A passive run cannot measure cold-start time, and the cold-start benchmark does not automatically traverse fields.
+The Debug hook has a focused C# regression case (build and run the test console in Debug with
+`--filter "android benchmark request"`); the Python tests use synthetic log and capability data.

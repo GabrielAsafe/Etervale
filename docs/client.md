@@ -66,7 +66,9 @@ rendering internals, skill presentation and VFX data have their own documents (s
 4. `GameClient.LoadContent` loads, synchronously on the game thread: the UI font, `HudAtlas.LoadBootstrap`,
    `PristonSkyLibrary.LoadBootstrap`, `EffectLibrary.LoadBootstrap`, `PristonAudioLibrary.LoadBootstrap`. It then
    creates the single `GameServerConnection` (not connected yet), the `ScreenContext` and the first screen,
-   `OpeningScreen`.
+   `OpeningScreen`. The `[Bootstrap]` log separates the UI, sky, effects initialization, audio and opening phases,
+   with the atlas and sky texture payloads in bytes. Effects initialization starts worker preparation; the phase is
+   not the time for all effects to finish.
 
 ### Asset discovery
 
@@ -441,7 +443,8 @@ and text. Login fields explicitly request the native keyboard when tapped; a des
 - Server results reach the HUD as counters: controllers increment `Completions` and set `Message` and `LastOk`;
   `ForwardMessages` shows each new refusal once as a notice and each confirmation as a chat server line; skill notices
   go to the chat, quest hints to its assistant tab ([chat-and-gm.md](chat-and-gm.md#client-chat-window)).
-  A refused mobile inventory reply logs its action, expected and reply revisions, slot and destination without account or item identifiers.
+  A refused mobile inventory reply logs its action, expected and reply revisions, slot, destination, item kind,
+  catalog key and the costume page shown when the request was sent. It does not log accounts or unique item identities.
 - Inventory (`HudInventoryController`), carried as in the original: a left click picks an item up (an equipped one is
   taken off first; nothing is picked up while the player swings or casts) and it follows the cursor, centred; the next
   click sets it down where `HudInventoryPlacement` says: on the bag as `HudGridPlacement` (the original's 22-pixel item

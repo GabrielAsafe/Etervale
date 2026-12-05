@@ -215,6 +215,9 @@ Since the C# half was forked too (`../issues/001-framework-from-source.md`), eac
 44. **Android WSI recovery** (`../issues/036-android-wsi-recovery.md`): reacquire the current native window on
     surface invalidation, retry without publishing an invalid frame, and report unavailable surfaces to the framework.
     Interface version 12.
+45. **Compressed sampled textures** ([issue 038](../issues/038-compressed-texture-support.md)): negotiate BC and
+    ASTC LDR features, query the exact 2D sampled image usage, and map ASTC 4x4 linear and sRGB formats. The framework
+    uses real texel extents at compressed image edges. Interface version 13.
 
 The runtime also prints the swapchain image count and present mode, an early submission when the uniform buffer is
 full, and a warning when two resources of one shader share a binding.

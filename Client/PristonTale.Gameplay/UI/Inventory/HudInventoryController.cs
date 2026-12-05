@@ -707,16 +707,17 @@ public sealed class HudInventoryController(ScreenContext context, Func<Inventory
     {
         _pendingOperation = true;
         _carryOnSuccess = carryOnSuccess;
+        var item = OwnedItemView.Find(_state.Items, command.ItemId);
         _pendingSound = command.Action switch
         {
             InventoryAction.ConsumePotion or InventoryAction.SwitchBagPage => null,
             InventoryAction.DropGold => ItemCodes.GoldKey,
-            _ => OwnedItemView.Find(_state.Items, command.ItemId)?.CatalogKey
+            _ => item?.CatalogKey
         };
-        _ = CompleteInventoryAsync(command);
+        _ = CompleteInventoryAsync(command, item, CostumePage);
     }
 
-    private async Task CompleteInventoryAsync(InventoryCommand command)
+    private async Task CompleteInventoryAsync(InventoryCommand command, OwnedItemView item, bool costumePage)
     {
         InventoryOutcome result;
         try
@@ -735,7 +736,8 @@ public sealed class HudInventoryController(ScreenContext context, Func<Inventory
         if (!result.Ok && _context?.PlatformInput is not null)
         {
             _context.Log.Warn($"[Inventory] refused action={command.Action} expectedRevision={command.ExpectedRevision} replyRevision={result.Revision}"
-                + $" slot={command.Slot} destination={command.Destination} message={result.Message.Id}");
+                + $" slot={command.Slot} destination={command.Destination} message={result.Message.Id}"
+                + $" itemKind={item?.Kind} catalog={item?.CatalogKey} costumePage={costumePage}");
         }
     }
 

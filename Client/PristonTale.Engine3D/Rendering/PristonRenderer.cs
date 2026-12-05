@@ -162,13 +162,14 @@ public sealed partial class PristonRenderer : IDisposable
     private PristonExposureInputs _exposureInputs;
     private readonly Dictionary<BlendState, BlendState> _temporalBlendStates = new(ReferenceEqualityComparer.Instance);
 
-    public PristonRenderer(GraphicsDevice graphicsDevice, ContentManager content, IClientLog log = null, PresentationSettings presentation = null)
+    public PristonRenderer(GraphicsDevice graphicsDevice, ContentManager content, IClientLog log = null, PresentationSettings presentation = null,
+        string cookedAssetRoot = null)
     {
         _graphicsDevice = graphicsDevice;
         _log = log ?? ConsoleClientLog.Instance;
         _presentation = presentation;
         _stateCache = new PristonRenderStateCache(graphicsDevice);
-        _textureLoader = new PristonTextureLoader(graphicsDevice, _log);
+        _textureLoader = new PristonTextureLoader(graphicsDevice, _log, cookedAssetRoot: cookedAssetRoot);
         _textureLoader.Initialize();
         _shaders = new PristonShaderLibrary(content, _log, _textureLoader.White);
         _sceneTargets = new PristonSceneTargets(graphicsDevice, content, _log);

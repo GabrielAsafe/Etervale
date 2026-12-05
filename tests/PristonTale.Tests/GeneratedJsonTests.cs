@@ -43,7 +43,12 @@ internal static class GeneratedJsonTests
             {
                 ("{}", new ClientSettings()),
                 ("{\"version\":1,\"shadowUpdateRate\":0,\"musicEnabled\":false,\"windowX\":null}",
-                    new ClientSettings { ShadowUpdateRate = 0, MusicEnabled = false, WindowX = null })
+                    new ClientSettings { ShadowUpdateRate = 0, MusicEnabled = false, WindowX = null }),
+                ("{\"version\":1,\"mobileResolution\":\"Low\",\"mobileRealisticSky\":false,\"depthPrepass\":false,"
+                    + "\"cameraSceneryCollision\":true,\"maxFps\":30,\"shadowsEnabled\":false}",
+                    new ClientSettings { SceneScalePercent = 50, RealisticSky = false, MaxFps = 30, ShadowsEnabled = false }),
+                ("{\"mobileResolution\":1,\"mobileRealisticSky\":true,\"sceneScalePercent\":25,\"realisticSky\":false}",
+                    new ClientSettings { SceneScalePercent = 25, RealisticSky = false })
             })
             {
                 await File.WriteAllTextAsync(path, json);
@@ -53,7 +58,9 @@ internal static class GeneratedJsonTests
                 Assert.True(store.LastError.Length == 0 && loaded == expected.Validate(NullClientLog.Instance), "Missing or explicit value changed");
             }
 
-            foreach (var invalid in new[] { "null", "[]", "{\"maxFPS\":3}", "{\"version\":999}" })
+            foreach (var invalid in new[] { "null", "[]", "{\"maxFPS\":3}", "{\"version\":999}",
+                "{\"mobileResolution\":\"Unknown\"}", "{\"mobileRealisticSky\":1}", "{\"depthPrepass\":null}",
+                "{\"cameraSceneryCollision\":\"true\"}", "{\"mobileResolution\":\"High\",\"unknown\":true}" })
             {
                 await File.WriteAllTextAsync(path, invalid);
                 var store = new ClientSettingsStore(path, NullClientLog.Instance);

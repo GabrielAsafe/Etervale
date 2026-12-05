@@ -34,6 +34,14 @@ internal sealed class OpeningLoginController : IDisposable
         var platformInput = _context.PlatformInput;
         if (_phase == Phase.Login && (platformInput is null || _context.IsWindowActive))
         {
+#if DEBUG
+            if (AndroidBenchmarkSession.LoginDrawn && AndroidBenchmarkSession.TakeLogin() is { } request)
+            {
+                AndroidBenchmarkSession.Mark("login_submitted");
+                BeginLogin(request.Account, request.Password);
+                return LoginResult.None;
+            }
+#endif
             var intent = _login.Update(keyboard, lastKeyboard, typed, dt, _context.GraphicsDevice.Viewport);
             if (_login.TextFieldPressed)
             {
@@ -46,16 +54,16 @@ internal sealed class OpeningLoginController : IDisposable
 
             if (intent == LoginIntent.SubmitLogin)
             {
-                BeginLogin();
+                BeginLogin(_login.Account.Text, _login.Password.Text);
             }
         }
 
         return _phase == Phase.Authenticating ? PollLogin() : LoginResult.None;
     }
 
-    private void BeginLogin()
+    private void BeginLogin(string account, string password)
     {
-        if (string.IsNullOrWhiteSpace(_login.Account.Text) || string.IsNullOrEmpty(_login.Password.Text))
+        if (string.IsNullOrWhiteSpace(account) || string.IsNullOrEmpty(password))
         {
             _login.Status = "Enter your account and password.";
             return;
@@ -72,7 +80,7 @@ internal sealed class OpeningLoginController : IDisposable
             _context.RenewBackend();
         }
 
-        _loginTask = _context.Backend.LoginAsync(_login.Account.Text, _login.Password.Text,
+        _loginTask = _context.Backend.LoginAsync(account, password,
             _context.Presentation.Requested.Language, _loginCts.Token);
     }
 
@@ -84,6 +92,13 @@ internal sealed class OpeningLoginController : IDisposable
         }
 
         var succeeded = _loginTask.IsCompletedSuccessfully && _loginTask.Result.Ok;
+#if DEBUG
+        AndroidBenchmarkSession.Mark(succeeded ? "login_succeeded" : "failed_login");
+        if (!succeeded)
+        {
+            _ = AndroidBenchmarkSession.TakeCharacter();
+        }
+#endif
         if (!succeeded)
         {
             _login.Status = _loginTask.IsCompletedSuccessfully

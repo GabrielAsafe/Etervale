@@ -79,9 +79,24 @@ public sealed class ClientSettingsStore
         using (var writer = new Utf8JsonWriter(merged))
         {
             writer.WriteStartObject();
+            var legacyScale = input.TryGetProperty("mobileResolution", out var resolution) ? ReadLegacyScale(resolution) : (int?)null;
+            var legacySky = input.TryGetProperty("mobileRealisticSky", out var sky) ? ReadLegacyBoolean(sky) : (bool?)null;
             foreach (var property in defaults.EnumerateObject())
             {
-                if (!input.TryGetProperty(property.Name, out _))
+                if (input.TryGetProperty(property.Name, out _))
+                {
+                    continue;
+                }
+
+                if (property.Name == "sceneScalePercent" && legacyScale is { } scale)
+                {
+                    writer.WriteNumber(property.Name, scale);
+                }
+                else if (property.Name == "realisticSky" && legacySky is { } realisticSky)
+                {
+                    writer.WriteBoolean(property.Name, realisticSky);
+                }
+                else
                 {
                     property.WriteTo(writer);
                 }
@@ -89,7 +104,20 @@ public sealed class ClientSettingsStore
 
             foreach (var property in input.EnumerateObject())
             {
-                property.WriteTo(writer);
+                switch (property.Name)
+                {
+                    case "mobileResolution":
+                        ReadLegacyScale(property.Value);
+                        break;
+                    case "mobileRealisticSky":
+                    case "depthPrepass":
+                    case "cameraSceneryCollision":
+                        ReadLegacyBoolean(property.Value);
+                        break;
+                    default:
+                        property.WriteTo(writer);
+                        break;
+                }
             }
 
             writer.WriteEndObject();
@@ -99,6 +127,37 @@ public sealed class ClientSettingsStore
         return JsonSerializer.Deserialize(merged, ClientSettingsJsonContext.Default.ClientSettings)
             ?? throw new JsonException("Settings document is null.");
     }
+
+    // Older mobile settings stored a resolution choice and a separate sky preference. Explicit current fields win.
+    private static int ReadLegacyScale(JsonElement value)
+    {
+        var ordinal = value.ValueKind switch
+        {
+            JsonValueKind.String => value.GetString()?.ToUpperInvariant() switch
+            {
+                "HIGH" => 0,
+                "MEDIUM" => 1,
+                "LOW" => 2,
+                _ => -1
+            },
+            JsonValueKind.Number when value.TryGetInt32(out var number) => number,
+            _ => -1
+        };
+        return ordinal switch
+        {
+            0 => 100,
+            1 => 75,
+            2 => 50,
+            _ => throw new JsonException("Invalid mobileResolution.")
+        };
+    }
+
+    private static bool ReadLegacyBoolean(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        _ => throw new JsonException("Invalid legacy boolean setting.")
+    };
 
     public bool QueueSave(ClientSettings settings)
     {

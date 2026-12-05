@@ -137,6 +137,13 @@ public partial class GraphicsDevice
         return MGG.GraphicsDevice_GetRenderTarget2DMultiSampleCount(Handle, format, depthFormat, normalized);
     }
 
+    // Etervale fork (issue 038): query enabled features, format features and exact image usage.
+    /// <summary>Returns whether the Native device can create and linearly sample the requested compressed 2D image.</summary>
+    public unsafe bool SupportsCompressedTexture2D(SurfaceFormat format, int width, int height, int mipmaps, int slices = 1)
+    {
+        return MGG.GraphicsDevice_SupportsCompressedTexture2D(Handle, format, width, height, mipmaps, slices) != 0;
+    }
+
     internal int PlatformGetMaxMultiSampleCount(SurfaceFormat format)
     {
         return MaxMultiSampleCount;
