@@ -12,6 +12,8 @@ How the code works is documented in [docs/](docs/README.md).
 
 ## Installation paths
 
+- [Operational workflows](docs/operations.md): portable scripts for setup, build, install, tests, ASTC and release.
+
 - [Desktop installation and recovery](docs/installation.md): Windows, Linux, macOS, data setup and Git bundle restore.
 - [Android installation](docs/android-installation.md): install a published APK or build one, deploy the original
   assets, configure Online/LAN/Offline and optionally install the cooked ASTC material cache.

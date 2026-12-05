@@ -4,6 +4,8 @@ Use this guide for a clean desktop installation or for restoring a project basel
 Android, follow [Android installation](android-installation.md). The root [README](../README.md) contains the
 canonical build, import and run commands. Game data, local databases and generated native libraries are not in Git.
 
+For the automated equivalents of the commands below, see [Operational workflows](operations.md).
+
 ## Choose the installation
 
 - Desktop client and server: build from source on Windows, Linux or macOS.

@@ -4,6 +4,9 @@ Use this guide to install an existing Etervale APK or build one, supply its data
 [Android platform documentation](android.md) describes the native runtime and package contracts. The
 [baseline research record](research/astc-android-baseline.md) describes what was physically tested.
 
+For scripted Android build, installation, original assets, local SQLite and cache deployment, see
+[Operational workflows](operations.md).
+
 ## Requirements and package choice
 
 - ARM64 Android device, API 26 (Android 8) or later, Vulkan-capable GPU and driver. API level and ABI are build

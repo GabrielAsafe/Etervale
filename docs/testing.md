@@ -3,6 +3,9 @@
 The regression runner in `tests/PristonTale.Tests`: default cases, how they are registered and run, the opt-in CPU
 benchmarks, and the asset/GPU probes that read game data or create a Vulkan device.
 
+Use [Operational workflows](operations.md) for the combined script/managed/native regression entry point and
+controlled Android A/B wrapper.
+
 ## Read this when
 
 - You changed behavior and need to run or extend the regression suite before finishing.

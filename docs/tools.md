@@ -3,6 +3,8 @@
 Developer programs under `tools/` (asset inspection, glTF export, world import, accounts, smoke and load clients, world
 JSON, UI font) and the Blender helper scripts in `3d_glb/blender/`. None of them runs inside the game or the server.
 
+The portable [operational scripts](operations.md) orchestrate the existing preparation and cooker commands.
+
 ## Read this when
 
 - You need to inspect the bytes of a `.smd`, `.smb`, `.inx`, `.bmp` or `.tga` asset before changing a reader or a

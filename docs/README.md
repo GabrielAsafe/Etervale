@@ -31,6 +31,7 @@ where to look. Setup, build and run commands are in the root [README.md](../READ
 | [persistence.md](persistence.md) | Repositories, migrations, schema, SQLite and PostgreSQL providers |
 | [world-import.md](world-import.md) | `tools/PristonTale.WorldImport`: authored data formats, parsers, catalog import, verify |
 | [client.md](client.md) | Client app, screens, game scene, HUD and windows, remote actors, audio, client networking |
+| [operations.md](operations.md) | Portable operational scripts, installation, tests, cooker and publication |
 | [installation.md](installation.md) | Clean desktop installation, release artifacts and Git bundle recovery |
 | [android-installation.md](android-installation.md) | APK and assets deployment, server modes, local SQLite and optional ASTC |
 | [android.md](android.md) | Android native runtime, SDL Java, managed packaging and build validation |
