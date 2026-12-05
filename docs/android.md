@@ -4,6 +4,9 @@ The Android runtime builds the same MonoGame Vulkan sources as desktop, linked w
 The Java SDL activity supplies the Android surface. The managed host owns the game loop and orientation.
 The managed project compiles the shared client; its Android host supplies storage paths and packaged XNB streams.
 
+For APK installation, original assets, local SQLite provisioning and the optional ASTC cache, follow
+[Android installation](android-installation.md). This document describes the build and runtime contracts.
+
 ## Read this when
 
 - Building the native Android runtime or changing SDL Java, JNI or Android surface handling.

@@ -3,11 +3,20 @@
 Etervale is a C# and MonoGame reimplementation of Priston Tale. Gameplay authority runs on the game server.
 The server uses SQLite by default; PostgreSQL remains an option.
 
-The game is online only. The client and server speak Etervale's own protocol over TLS on port 10009, and the server
-is authoritative.
+The client and server speak Etervale's own protocol over TLS on port 10009, and the server is authoritative.
+The desktop client connects to a separate server. Android Debug also includes a local server for Offline and LAN
+hosting; ordinary Android Release is remote-only. See the Android installation guide for the package differences.
 
 This README covers setup, build and run. Commands run from the repository root and use the Release configuration.
 How the code works is documented in [docs/](docs/README.md).
+
+## Installation paths
+
+- [Desktop installation and recovery](docs/installation.md): Windows, Linux, macOS, data setup and Git bundle restore.
+- [Android installation](docs/android-installation.md): install a published APK or build one, deploy the original
+  assets, configure Online/LAN/Offline and optionally install the cooked ASTC material cache.
+- [Baseline release](https://github.com/GabrielAsafe/Etervale/releases/tag/baseline-2026-12-05): tested Debug APK,
+  Git history bundle, benchmark telemetry and checksums. Original game assets and cooked ASTC are not included.
 
 ## Requirements
 
@@ -18,9 +27,11 @@ How the code works is documented in [docs/](docs/README.md).
   through the fork in [monogame/](monogame/README.md); shaders compile with DXC on every platform (no Wine).
 - The client's native runtime, built once per machine (see Build): on Windows, Visual Studio 2022 or 2026 with the
   "Desktop development with C++" workload, and Git; on Linux, cmake, make, a C++17 compiler, premake5, pkg-config, Git
-  and the ALSA, PulseAudio and PipeWire development headers. The Vulkan SDK is not needed.
+  and the ALSA, PulseAudio and PipeWire development headers. Windows and Linux do not need the Vulkan SDK.
+  macOS requires Xcode and the Vulkan SDK (MoltenVK), with `VULKAN_SDK` set.
 - Docker with Compose only if you choose PostgreSQL for the online server.
 
+The archive is distributed separately; its exact correspondence to the baseline benchmark data has not been verified.
 The game assets and authored world data are excluded from Git. `assets/` contains models, textures, audio, HUD
 resources and INX animation data; `assets/GameServer/` contains the authored item, monster, NPC and field configuration
 read by the importer. The MonoGame content build needs `assets/Hud/Fonts/DejaVuSans.ttf` (`tools/ui/build_font.py`, see docs/tools.md).
@@ -97,8 +108,8 @@ powershell -ExecutionPolicy Bypass -File Android/tools/build-native.ps1 --sdk C:
 Add `--diagnostic` for a separate validation-enabled native library. See [docs/android.md](docs/android.md) for the
 build contract and output paths. These commands produce the native runtime and Java archive, not an APK.
 
-To package the shared client for Android, install the .NET Android workload and Android SDK build-tools 36.0.0,
-then run:
+To package the shared client for Android, install the .NET Android workload (`dotnet workload install android`)
+and Android SDK build-tools 36.0.0, then run:
 
 ```bash
 bash Android/tools/build-apk.sh --sdk /path/to/sdk --ndk /path/to/ndk --jdk /path/to/jdk
@@ -110,7 +121,8 @@ powershell -ExecutionPolicy Bypass -File Android/tools/build-apk.ps1 --sdk C:/sd
 
 The tool defaults to Debug; add `--configuration Release` for a full-trimmed build. It produces a verified integration
 APK under `Android/build/apk/` without installing it. Both configurations use development signing, not a distribution
-certificate. The game data is not packaged. Device lifecycle requires separate validation.
+certificate. The game data is not packaged. Follow [Android installation](docs/android-installation.md) to deploy
+the APK and assets, provision a local world if needed, and connect. Device lifecycle requires separate validation.
 
 ## Screenshots
 
@@ -146,6 +158,7 @@ dotnet run --project Server/PristonTale.Server -c Release --no-build
 Write the client's effect data into `assets/Effect/Vfx/` (again after updating the game data or an authored effect):
 
 ```bash
+dotnet build tools/PristonTale.VfxImport -c Release -m:1 -warnaserror
 dotnet run --project tools/PristonTale.VfxImport -c Release --no-build -- import assets
 ```
 

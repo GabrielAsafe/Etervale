@@ -31,6 +31,8 @@ where to look. Setup, build and run commands are in the root [README.md](../READ
 | [persistence.md](persistence.md) | Repositories, migrations, schema, SQLite and PostgreSQL providers |
 | [world-import.md](world-import.md) | `tools/PristonTale.WorldImport`: authored data formats, parsers, catalog import, verify |
 | [client.md](client.md) | Client app, screens, game scene, HUD and windows, remote actors, audio, client networking |
+| [installation.md](installation.md) | Clean desktop installation, release artifacts and Git bundle recovery |
+| [android-installation.md](android-installation.md) | APK and assets deployment, server modes, local SQLite and optional ASTC |
 | [android.md](android.md) | Android native runtime, SDL Java, managed packaging and build validation |
 | [rendering.md](rendering.md) | `Client/PristonTale.Engine3D`: original formats, renderer passes, lighting, shadows, post-processing |
 | [shaders.md](shaders.md) | Shader library under `Client/PristonTale/Content/Shaders` |
@@ -45,6 +47,8 @@ The MonoGame fork documents itself in [monogame/README.md](../monogame/README.md
 
 | Task | Start with | Then |
 |---|---|---|
+| Install or recover the project on desktop | installation.md | root README |
+| Install or deploy to Android | android-installation.md | android.md, client-settings.md |
 | Change a damage, accuracy, stat or level formula | simulation.md | application.md (combat pipeline) |
 | Add or change a class skill | skills.md | effects.md, protocol.md |
 | Change a quest, a rank-up or the class tier | quests.md | application.md, client.md |
